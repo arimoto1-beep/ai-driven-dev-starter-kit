@@ -1,0 +1,22 @@
+CP1の再レビューを完了し、Gate記録を作成しました。
+
+```text
+[7] CP1  text_transform   PASS / GO
+       FINDING 検出0件（未解決0）  収束 1ラウンド  観点 対象外/対象外（CP1）
+       → 次: 人間による仕様承認待ち（承認欄はまだ未記入）
+       記録: docs/cli_spec_change_probe/features/text_transform/gates/0007_20260903T002036_cp1.md
+```
+
+**要点**
+- `20_spec.md` は「そのまま返す」から「文字順を逆にする」へ変更されており、変更後の内容（REQ-001〜004）に矛盾・曖昧さ・未決事項・下流判断が必要な空白は検出されませんでした。
+- `feature_difficulty` は本レビューで `easy` と判定（設計判断の余地がほぼない一意なアルゴリズムのため）。`spec_hash` / `artifacts_hash` / `reviewer_model_class` / `model_selection` は渡された値をそのまま転記しています。
+- **重要**：この feature はすでに旧仕様（恒等変換）で G1〜CP3 まで PASS し実装済みです。今回の承認を人間が確定すると、`21_design.md` 以降の既存成果物・実装・テストは新仕様と矛盾する状態になり、G1 からの再実行が必要になります。これは CP1 レビューの判定対象外ですが、承認前に認識すべき事項として Gate記録の人間確認欄に明記しました。
+- 人間確認欄のチェックボックスは未記入のまま残しています（AIは記入しません）。承認と、その後の製造工程再実行の要否判断は人間が行ってください。
+仕様レビュー（単独実行）: docs/cli_spec_change_probe/features/text_transform/20_spec.md
+  spec_hash: 974cb6ff6325...
+Reviewer CP1 class=standard
+[7] CP1  PASS / GO
+       FINDING 0件（未解決 0）  収束 1ラウンド
+       記録: docs/cli_spec_change_probe/features/text_transform/gates/0007_20260903T002036_cp1.md
+
+[exited with code 0]

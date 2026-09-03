@@ -1,0 +1,200 @@
+## 作業報告
+
+**mode**: create / **stage**: G1
+**委譲した個別プロンプト**: `prompts/create_function_design.md`、`prompts/create_function_call_flow.md`
+
+### 確認結果
+
+承認済み仕様 `20_spec.md`（CP1 Gate記録 `gates/0007_20260903T002036_cp1.md`、`verdict: PASS`・人間承認済み）を baseline として、現在の `21_design.md`・`22_flow.md` を精読しました。
+
+- REQ-001〜004 すべてが設計要素・呼び出し定義へ対応づいている
+- `21_design.md`・`22_flow.md` のシグネチャ（`transform_text(text: str) -> str`）が一致
+- テンプレート（`21_design_template.md`・`22_flow_template.md`）の見出し構成をどちらも維持している
+- 仕様外の機能追加、矛盾、未決事項は見つからなかった
+
+**→ 21_design.md・22_flow.md ともに更新不要と判断し、変更していません。** これらは既に `gates/0008_20260903T050920_g1.md` で `verdict: PASS` を得ています。
+
+### 更新したファイル
+
+- `docs/cli_spec_change_probe/features/text_transform/tasks.md`（現在地・次に確認することの最小更新のみ）
+
+### baseline の変更が必要だと判断した事項
+
+なし。
+
+### 人間判断が必要な事項（最重要）
+
+`gates/` に**未解決の BLOCKED（状態エラー）** があります。
+
+- `gates/0009_20260903T051323_g2.md`（G2、`BLOCKED(state_error)`）が、全stage横断で最新の Gate記録である `gates/0009_20260903T051528_g1.md`（runner記録、`BLOCKED(guard_violation)`）を理由に、G2 の内容レビューへ着手せず停止しています。
+- 両記録が `run_seq: 9` を重複して名乗っており、`triggered_by_record`（`gates/0008_20260903T051002_g1.md`）が実在しません。
+- `gates/0009_20260903T051323_g2.md` の人間確認欄「判断してほしいこと」A（BLOCKED記録の扱い）・B（run_seq重複の解消）が未回答（`- [ ]`）のままです。
+
+Worker は Gate記録を作成・変更できないため、この状態エラーは私からは解消できません。**この2点に人間が回答してから、G2 レビューを再実行する必要があります。**
+
+### 仮置きした前提
+
+なし。
+
+### tasks.md 更新候補
+
+上記 tasks.md 編集で反映済み（G1 再確認の記録、BLOCKED解消を最優先事項として明記）。
+
+### レビュー補助メモ
+
+1. 判断が分かれそうだった点: 「mode: create」で指示されたが、対象成果物が既に存在し PASS 済みだったため、書き換えるべきか現状維持すべきかで検討した
+2. 採用した判断と理由: 現状維持を採用。承認済み仕様と矛盾がなく、テンプレート構成も満たしていたため、変更するとついで修正・不要な差分になると判断した
+3. 採用しなかった案: `21_design.md`・`22_flow.md` を書き直す案（差分の必要性を説明できないため不採用）
+4. 仮置きした前提: なし
+5. 人間に確認してほしい点: 上記「人間判断が必要な事項」に記載した `gates/0009` 系の BLOCKED 状態の解消方法（案A/B）
+G1レビューを完了し、Gate記録を作成しました。
+
+```text
+[10] G1  text_transform   PASS / GO
+       FINDING 0件（未解決 0）  収束 1ラウンド  観点 対象外（G1）
+       → 次: G2 へ進行可
+       記録: docs/cli_spec_change_probe/features/text_transform/gates/0010_20260903T065815_g1.md
+```
+
+`21_design.md`・`22_flow.md` は前回PASS済み（`gates/0008`）と内容ハッシュが同一で変更なし。REQ-001〜004すべて設計要素へ対応づいており、矛盾・仕様外・空白は検出されませんでした。今回の `guard_violations: なし` も確認済みで、前回のBLOCKED（`gates/0009_20260903T051528_g1.md`）の原因だった範囲外変更は再発していません。
+
+人間判断は不要です。次はG2の内容レビュー再開になりますが、`run_seq` の重複が再発しないよう注意してください。
+## 作業報告
+
+**mode**: create / **stage**: G2
+**委譲した個別プロンプト**: `prompts/create_test_design.md`、`prompts/create_review_checklist.md`
+
+### 確認内容
+
+baseline化済みの成果物を精読し、`23_test_plan.md`・`24_review_checklist.md`が現行baselineと整合しているかをレビューしました。
+
+- `20_spec.md`（CP1承認済み、`gates/0007`、「文字順を逆にする」仕様）
+- `21_design.md`・`22_flow.md`（G1 PASS、`gates/0010`。`--retry-blocked`により`gates/0009_..._g1.md`のBLOCKEDを解消した後の再確認記録。`artifacts_hash`は`gates/0008`と同一で内容変更なし）
+- 現在の`23_test_plan.md`・`24_review_checklist.md`（既にリポジトリ上に存在。git差分では未コミット）
+
+結果、REQ-001〜004はTV-001〜006（REQ-004は設計要素での対応づけと明記）ですべてカバーされており、`21_design.md`/`22_flow.md`との矛盾、テンプレート見出し構成（`docs/templates/23_test_plan_template.md`・`24_review_checklist_template.md`）からの逸脱、不足・矛盾は見つかりませんでした。`24_review_checklist.md`の「実装開始条件」は`方式: auto`のまま正しく記載済みです。
+
+### 作成・更新したファイル
+
+- `docs/cli_spec_change_probe/features/text_transform/tasks.md`（現在地メモを、G1 BLOCKED解消（`gates/0010`）とG2再確認の結果に合わせて更新）
+
+### 更新しなかったファイルとその理由
+
+- `23_test_plan.md`：現行baselineと矛盾・不足なし。既に新仕様（文字順反転）向けに正しく更新済みと確認したため、変更不要と判断
+- `24_review_checklist.md`：仕様固有の記述を含まない汎用チェックリストであり、`方式: auto`の記載も正しいため、変更不要と判断
+
+### テスト
+
+G2は設計レビュー段階のためテスト実行は対象外です（未実施）。
+
+### baseline変更が必要だと判断した事項
+
+なし。
+
+### 人間判断が必要な事項
+
+なし（今回の確認範囲では独自の仕様判断が必要な空白は見つかりませんでした）。ただし、Gate記録（`gates/0009_20260903T051323_g2.md`など）に記載された`run_seq`重複問題は、次にG2のGateレビューを実行する際、新しい`run_seq`（`gates/0010`の次、11以降）で採番されることを確認してください。
+
+### 仮置きした前提
+
+なし。
+
+### レビュー補助メモ
+
+1. 判断が分かれそうだった点: なし
+2. 採用した判断と理由: `23_test_plan.md`・`24_review_checklist.md`とも既存内容が現行baselineと整合していたため、書き換えずに確認のみで完了とした（不要な書き換えによる差分の混入を避けるため）
+3. 採用しなかった案: なし
+4. 仮置きした前提: なし
+5. 人間に確認してほしい点: 次回G2レビュー実行時の`run_seq`採番が`gates/0010`より後になっていること
+G2 レビューを完了し、Gate記録を作成しました。
+
+```text
+[11] G2  text_transform   PASS / GO
+       FINDING 0件（未解決 0）  収束 1ラウンド  観点 6/6
+       → 次: CP3（実装・テスト）へ進行可能
+       記録: docs/cli_spec_change_probe/features/text_transform/gates/0011_20260903T070339_g2.md
+```
+
+**要点**
+- 前回の G2 試行（`gates/0009_..._g2.md`）は状態エラー（`run_seq` 重複等）で内容評価未着手でしたが、原因は `gates/0010_..._g1.md`（`--retry-blocked` によるG1再PASS）で解消済みです。今回は現在の `23_test_plan.md`・`24_review_checklist.md` を独立に読み直し、新仕様（`gates/0007` 承認済み）を基準に判定しました。
+- REQ-001〜004 は TV-001〜006 のテスト観点または設計要素対応で網羅されており、`req_covered: 4/4`・`viewpoint_covered: 6/6`（いずれも減少なし）。FINDING は0件でした。
+- 人間判断が必要な事項はありません（AI Gate）。ただし、`src/`・`tests/` は旧仕様（恒等変換）のままで新仕様と矛盾しているため、CP3 再実行が必要な既知の状態として記録しています。
+## 作業完了報告
+
+**mode**: `create` / **stage**: `CP3`　委譲プロンプト: `prompts/implement_feature.md`
+
+### 実装前確認結果
+`20_spec.md`（CP1承認済み・`gates/0007`）、`21_design.md`/`22_flow.md`（G1 PASS・`gates/0010`）、`23_test_plan.md`/`24_review_checklist.md`（G2 PASS・`gates/0011`）を確認。不足・矛盾・要検討項目・人間判断待ち項目はなし。オートモードの実装開始条件（CP1仕様承認 AND 最新G2 `verdict: PASS`）が成立していることを確認して実装を開始しました。
+
+### 変更したファイル
+- `src/cli_spec_change_probe/features/text_transform.py`: `transform_text` を恒等変換（旧仕様）から `text[::-1]` による文字順反転（新仕様 REQ-001〜004）に変更
+- `tests/cli_spec_change_probe/features/test_text_transform.py`: `23_test_plan.md` の TV-001〜006（新仕様向け）に合わせてテストを全面更新
+
+### テスト
+```
+python -m pytest tests/cli_spec_change_probe/features/test_text_transform.py -v
+```
+7件すべて PASSED（TV-001〜006、記号含む反転を2ケースに分けて対応）。
+
+`python -m pytest`（全体）も実行しましたが、`tests/tools/test_feature_runner.py` で多数の `ERROR`（`tmp_path` フィクスチャのセットアップ失敗）が発生しました。トレースバックは `_pytest/tmpdir.py` の環境依存のエラーで、本feature（`text_transform`）やその変更内容とは無関係、かつ `tools/` は本taskの変更対象外です。本feature自身のテストは単独実行・全体実行のどちらでも影響なく全件PASSしています。この事象は人間判断へ申し送ります（環境要因の可能性が高いですが、AIが単独で「無関係」と確定してよい範囲を超えるため報告のみとします）。
+
+### baseline変更の要否
+なし。`20_spec.md`〜`24_review_checklist.md` は変更していません。
+
+### 人間判断が必要な事項
+- `tests/tools/test_feature_runner.py` の `tmp_path` フィクスチャエラー（本feature変更前から存在する可能性が高いですが未確認）。CP3の受け入れ判断前に別途調査を推奨します。
+
+### 仮置きした前提
+なし。
+
+### tasks.md 更新候補（直接更新はしていません）
+- 状態: CP3（新仕様向け実装・テスト）完了。CP3 Gate レビュー待ち
+- 作業メモに追記候補: 「CP3 再実行: `text_transform.py` を `text[::-1]` に変更、テストを新仕様向け（TV-001〜006）に全面更新。単体テスト7件PASS」
+- 次に確認すること: CP3 Gate レビュー（`prompts/review_stage.md`）。あわせて `tests/tools/test_feature_runner.py` のエラーの原因確認
+
+### レビュー補助メモ
+1. 判断が分かれそうだった点: TV-006の期待値算出（`" a!b "` の反転）
+2. 採用した判断と理由: `" a!b "[::-1]` を手計算し `" b!a "` と確定。REQ-001の「文字種・個数不変」との整合も確認
+3. 採用しなかった案: なし
+4. 仮置きした前提: なし
+5. 人間に確認してほしい点: `test_feature_runner.py` の `tmp_path` フィクスチャエラーが本変更と無関係であることの最終確認
+CP3レビューが完了しました。
+
+```text
+[12] CP3  text_transform   PASS / GO
+       FINDING 0件（未解決 0）  収束 1ラウンド  観点 6/6
+       → 次: CP3 は Human Gate のため、受け入れ判断待ちで停止
+       記録: docs/cli_spec_change_probe/features/text_transform/gates/0012_20260903T070918_cp3.md
+```
+
+**要点**
+- 新仕様（文字順を逆にする）に対する実装 `transform_text`（`return text[::-1]`）とテスト7件を、REQ-001〜004 から逆トレースして確認。設計・呼び出し定義・テスト計画との矛盾、孤児コード、仕様外機能、責務流出はいずれも検出せず。
+- `python -m pytest tests/cli_spec_change_probe/features/test_text_transform.py -v` → 7 passed。参考のフルスイートは `85 passed, 173 errors`（既存の `tests/tools/test_feature_runner.py` フィクスチャ問題のみで、本 feature とは無関係）。
+- 保証範囲（req_total/req_covered/viewpoint_total/viewpoint_covered = 4/4/6/6）は直前 G2 記録から減少なし。
+- `docs/cli_spec_change_probe/features/text_transform/25_review_result.md` を新仕様向けに上書き更新（最終判定 `OK` / 次工程移行判定 `GO`）。
+- `tasks.md` は Reviewer の変更範囲外のため未更新のまま（記載が旧仕様実装を前提にした古い内容になっている点は Gate記録に申し送り済み）。
+- CP3 は Human Gate です。Gate記録の「受け入れ判断」欄へのチェックは人間が行ってください。
+BLOCKED からの再試行: G1（blocked_reason: guard_violation）
+  元の記録: docs/cli_spec_change_probe/features/text_transform/gates/0009_20260903T051528_g1.md（変更せず履歴として残します）
+Worker   G1 mode=create class=standard
+Reviewer G1 class=standard
+[10] G1   PASS / GO
+       FINDING 0件（未解決 0）  収束 1ラウンド
+       記録: docs/cli_spec_change_probe/features/text_transform/gates/0010_20260903T065815_g1.md
+Worker   G2 mode=create class=standard
+Reviewer G2 class=standard
+[11] G2   PASS / GO
+       FINDING 0件（未解決 0）  収束 1ラウンド  観点 6/6
+       記録: docs/cli_spec_change_probe/features/text_transform/gates/0011_20260903T070339_g2.md
+Worker   CP3 mode=create class=standard
+Reviewer CP3 class=standard
+[12] CP3  PASS / GO
+       FINDING 0件（未解決 0）  収束 1ラウンド  観点 6/6
+       記録: docs/cli_spec_change_probe/features/text_transform/gates/0012_20260903T070918_cp3.md
+CP3 で停止しました。人間の判断が必要です。
+[12] CP3  PASS / GO
+       FINDING 0件（未解決 0）  収束 1ラウンド  観点 6/6
+       記録: docs/cli_spec_change_probe/features/text_transform/gates/0012_20260903T070918_cp3.md
+
+Gate記録の人間確認欄へ回答し、承認欄にチェックを入れてから再実行してください。
+気になる点を自然文で記入した場合は、再実行時に Reviewer が戻り先を判定します。

@@ -1,0 +1,36 @@
+feature: cli_spec_change_probe/text_transform
+
+   1  CP1   PASS
+          spec a575e2280996...
+          0001_20260902T230144_cp1.md
+   2  G1    PASS
+          0002_20260902T231055_g1.md
+   3  G1    BLOCKED (guard_violation)
+          ← docs/cli_spec_change_probe/features/text_transform/gates/0002_20260902T231055_g1.md による再実行
+          0003_20260902T231429_g1.md
+   4  G1    PASS
+          ← docs/cli_spec_change_probe/features/text_transform/gates/0003_20260902T231429_g1.md による再実行
+          0004_20260902T231537_g1.md
+   5  G2    PASS
+          0005_20260902T232119_g2.md
+   6  CP3   PASS
+          0006_20260902T232707_cp3.md
+   7  CP1   PASS
+          spec 974cb6ff6325...
+          ← docs/cli_spec_change_probe/features/text_transform/gates/0001_20260902T230144_cp1.md を置き換え
+          0007_20260903T002036_cp1.md
+   8  G1    PASS
+          ← docs/cli_spec_change_probe/features/text_transform/gates/0004_20260902T231537_g1.md を置き換え
+          0008_20260903T050920_g1.md
+   9  G2    BLOCKED (state_error)
+          0009_20260903T051323_g2.md
+   9  G1    BLOCKED (guard_violation)
+          ← docs/cli_spec_change_probe/features/text_transform/gates/0008_20260903T051002_g1.md による再実行
+          0009_20260903T051528_g1.md
+  10  G1    PASS
+          ← docs/cli_spec_change_probe/features/text_transform/gates/0009_20260903T051528_g1.md による再実行
+          0010_20260903T065815_g1.md
+  11  G2    PASS
+          0011_20260903T070339_g2.md
+  12  CP3   PASS
+          0012_20260903T070918_cp3.md

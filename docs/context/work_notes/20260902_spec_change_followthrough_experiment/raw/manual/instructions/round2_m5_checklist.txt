@@ -1,0 +1,10 @@
+prompts/create_review_checklist.md を参照してください。
+
+対象機能フォルダ: docs/cli_spec_change_probe/features/text_transform/
+コマンド/アプリ名: cli_spec_change_probe
+対象機能名: text_transform
+作りたいもの: 入力された ASCII 文字列を受け取り、その文字列の文字順を逆にした文字列を返す
+補足条件:
+- 影響分析（prompts/analyze_code_change_impact.md）は実施済みです。変更ルートはB（正式資料を正本として下流へ反映）、正本は 20_spec.md であることを人間が確認しました。
+- Gate記録の再承認は、人間が別途行います。
+- 今回の作業範囲は 24_review_checklist.md の更新のみです。他の資料・実装・テストは、必要に応じてこの後それぞれのプロンプトで扱います。

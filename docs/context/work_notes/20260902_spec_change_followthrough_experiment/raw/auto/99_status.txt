@@ -1,0 +1,21 @@
+feature: cli_spec_change_probe/text_transform
+記録数: 13
+最新記録:
+[12] CP3  PASS / GO
+       FINDING 0件（未解決 0）  収束 1ラウンド  観点 6/6
+       記録: docs/cli_spec_change_probe/features/text_transform/gates/0012_20260903T070918_cp3.md
+
+仕様 baseline:
+  仕様書: docs/cli_spec_change_probe/features/text_transform/20_spec.md（974cb6ff6325...）
+  人間の仕様承認: docs/cli_spec_change_probe/features/text_transform/gates/0007_20260903T002036_cp1.md
+  製造開始条件: 満たしている
+
+stage 成果物の baseline:
+  CP1  上記の仕様 baseline で判定
+  G1   通過時と同じ
+  G2   通過時と同じ
+  CP3  通過時と同じ
+
+モデル選択: auto（feature_difficulty=easy）
+
+次の動作: done (stage=CP3)

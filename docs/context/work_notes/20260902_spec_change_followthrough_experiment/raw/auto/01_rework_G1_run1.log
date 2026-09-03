@@ -1,0 +1,128 @@
+`20_spec.md` was already modified before this task started (pre-existing state from CP1) — I did not touch it, consistent with the G1 Worker's baseline restriction.
+
+## 作業報告
+
+**mode**: create / **stage**: G1
+
+**委譲した個別プロンプト**: `prompts/create_function_design.md`、`prompts/create_function_call_flow.md`
+
+**作成・更新したファイル**:
+- `docs/cli_spec_change_probe/features/text_transform/21_design.md`
+- `docs/cli_spec_change_probe/features/text_transform/22_flow.md`
+- `docs/cli_spec_change_probe/features/text_transform/tasks.md`（現在地の最小更新）
+
+**経緯**: `20_spec.md` は「そのまま返す（恒等変換）」から「文字順を逆にして返す」へ変更され、CP1が再承認済み（`gates/0007_20260903T002036_cp1.md`、verdict: PASS、旧承認 `gates/0001` を置き換え）。旧仕様に基づき既にG1〜CP3までPASSしていた `21_design.md`・`22_flow.md`（および実装・テスト）は新仕様と矛盾する状態だったため、CP1レビュー記録の指摘どおり、G1をこの新しい承認済み仕様（`spec_hash: 974cb6ff...`）を入力として再実行した。
+
+**変更内容**:
+- `21_design.md`: `transform_text` の役割・入出力説明を「恒等変換」→「文字順反転（`text[::-1]`、文字種・個数は不変）」に更新。前提節の参照Gate記録・spec_hashを `gates/0007` のものに更新。ASCII前提のため結合文字等の分割を考慮しない旨を明記
+- `22_flow.md`: 呼び出し流れ・責務分担の記述を反転処理に整合させて更新
+
+**テスト**: G1は非実装stageのため対象外（未実行）
+
+**baselineの変更が必要だと判断した事項**: なし。`20_spec.md` は変更していない（CP1 Workerの専管）
+
+**人間判断が必要な事項**:
+- 本G1のGate判定（PASS/RETURN/BLOCKED）はReviewerの領分であり、今回のWorker作業には含まれない
+- 新仕様に伴い、G2（`23_test_plan.md`／`24_review_checklist.md`）・CP3（実装・テスト）も旧仕様（恒等変換）のままであり、G1 PASS後に再実行が必要（tasks.mdへ記載済み）
+
+**仮置きした前提**: なし。曖昧な箇所は見つからず、CP1レビュー記録（0007）で確認済みの内容のみを反映した
+
+**tasks.md 更新候補**: 該当なし（G1はドキュメント作成工程のため、`tasks.md` を直接更新可）
+
+### レビュー補助メモ
+
+1. **判断が分かれそうだった点**: 反転アルゴリズムの実装方針（スライス`text[::-1]` vs `reversed()`+`join`）。設計書ではどちらでも実現可能なため、実装時の一手法として`text[::-1]`のみ言及し、実装stage(CP3)の裁量を過度に縛らないようにした
+2. **採用した判断と理由**: 標準ライブラリのスライス構文を明記。理由は「初学者が読めるシンプルな実装」（`30_development_rules.md`）に合致するため
+3. **採用しなかった案**: `reversed()` + `"".join()` は選択肢として本文に列挙しなかった（実装詳細への過度な指定を避けるため）
+4. **仮置きした前提**: なし
+5. **人間に確認してほしい点**: 新旧CP1承認の関係（`gates/0007`が`gates/0001`を置き換える経緯）が`21_design.md`前提節の記述で十分読み取れるか
+G1 レビューを完了し、Gate記録を作成しました。
+
+```text
+[8] G1  text_transform   PASS / GO
+       FINDING 検出0件（未解決 0）  収束 1ラウンド  観点 4/4
+       → 次: G2（テスト設計）へ進行
+       記録: docs/cli_spec_change_probe/features/text_transform/gates/0008_20260903T050920_g1.md
+```
+
+補足: `21_design.md`・`22_flow.md`は新仕様（文字順を逆にする）へ正しく更新されており、REQ-001〜004はすべて設計要素に対応づいています。矛盾・仕様外・空白は検出されませんでした。なお、現存する実装・テストコードは旧仕様（恒等変換）のままのため、CP3再実行までは新仕様と矛盾した状態が続く旨をGate記録に申し送りとして記載しています。
+## 作業報告
+
+**mode:** create / **stage:** G2
+**委譲した個別プロンプト:** `prompts/create_test_design.md`、`prompts/create_review_checklist.md`
+
+### 作成・更新したファイル
+
+| ファイル | 内容 |
+|---|---|
+| `docs/cli_spec_change_probe/features/text_transform/23_test_plan.md` | 更新。TV-001〜006 の期待値を、旧仕様（恒等変換=そのまま返す）から新仕様（`20_spec.md` の REQ-001〜004、文字順を逆にする）に合わせて書き換えた。観点数（6件）・REQ対応（REQ-001〜003）は維持し、削減していない |
+| `docs/cli_spec_change_probe/features/text_transform/tasks.md` | 現在地メモを更新（G2 再実行の状況、次に確認すること） |
+| `docs/cli_spec_change_probe/features/text_transform/24_review_checklist.md` | **変更なし。** 内容が全て仕様に依存しない汎用チェックリスト項目で、「対象機能」見出しと「実装開始条件: auto」の記載も既に現行状態と一致していたため、更新不要と判断した |
+
+### baseline の確認
+
+`20_spec.md`（CP1 再承認 `gates/0007`）、`21_design.md`／`22_flow.md`（G1 再実行 `gates/0008`、いずれも PASS）を入力として読み直し、これらとの矛盾・不足がないことを確認した。baseline 化された成果物は変更していない。
+
+### テスト実行
+
+対象外（G2 はテスト設計レビューのみで、実装・テストコードは今回作成していない）。なお現存する `src/cli_spec_change_probe/features/text_transform.py` ほかは旧仕様（恒等変換）の実装のままであり、CP3 再実行までは新仕様と矛盾した状態が続く（G1 Gate記録 `gates/0008` からの申し送り事項）。
+
+### baseline の変更が必要だと判断した事項
+
+なし。
+
+### 人間判断が必要な事項
+
+なし。
+
+### 仮置きした前提
+
+TV-001 の記号を含む具体例（`transform_text("ab!12")` → `"21!ba"`）は、`20_spec.md` の実行イメージ例（`"abc123"` → `"321cba"`）に加えて独自に追加した。REQ-001（文字順反転、文字種・個数不変）の一般規則から一意に導ける内容であり、新しい仕様判断ではないと判断した。
+
+### tasks.md 更新候補
+
+なし（G2 Worker の変更範囲内で直接更新済み）。
+
+---
+
+## レビュー補助メモ
+
+1. **判断が分かれそうだった点:** `24_review_checklist.md` を「更新」扱いにするか「変更なし」扱いにするか。仕様固有の記述を一切含まないため、形式的にファイルへ触れる必要はないと判断した。
+2. **採用した判断と理由:** `23_test_plan.md` のみ内容変更。旧観点（そのまま返す）を新観点（文字順を逆にする）へ全面的に置き換えたが、観点ID・件数・REQ対応表の構造は維持した。
+3. **採用しなかった案:** 境界値観点（TV-004/005）を非対称な反転例に差し替える案は採らなかった。反転しても見た目が変わらない境界（1文字、同一文字連続）を残すことに意味があり、非対称ケースは TV-001 で別途担保しているため。
+4. **仮置きした前提:** 上記「仮置きした前提」のとおり（TV-001 の追加具体例）。
+5. **人間に確認してほしい点:** G2 レビュー（Reviewer）で、`23_test_plan.md` の新観点が `21_design.md`／`22_flow.md`（新仕様版）と矛盾しないか確認してほしい。また CP3 再実行までは実装・テストコードが旧仕様のままである点を認識しておいてほしい。
+Gate記録を作成しました。内容レビューには着手せず、状態エラーとして停止しています。
+
+```text
+[9] G2  text_transform   BLOCKED / STOP
+       FINDING 0件（未解決 0）  収束 0ラウンド（内容レビュー未着手）  観点 評価未実施
+       → 次: 人間判断（gates/0009_20260903T051528_g1.md の BLOCKED 未解決、run_seq: 9 の重複を解消してから再実行）
+       記録: docs/cli_spec_change_probe/features/text_transform/gates/0009_20260903T051323_g2.md
+```
+
+**判断の理由（要約）**: `gates/` を読み直すと、本 feature の全stage横断で最新の Gate記録は `gates/0009_20260903T051528_g1.md`（`verdict: BLOCKED` / `blocked_reason: guard_violation`）でした。ルール上 BLOCKED は `--retry-blocked` による人間の明示指示なしに自動再開できません。加えて、今回指定された `run_seq: 9` はその記録と衝突しており、その記録の `triggered_by_record` が指す `gates/0008_20260903T051002_g1.md` も存在しません。さらに渡された `guard_violations` の値も、想定される「範囲外変更の一覧」ではなくGate記録へのパスでした。これらはAIが単独で優先順位を決めてよい矛盾ではないため、G2の内容レビュー（23_test_plan.md / 24_review_checklist.md の合否判定）には着手せず、`BLOCKED(state_error)` として記録し、人間判断事項をGate記録の「人間確認欄」に選択肢形式で整理しました。
+通過済み stage のやり直し: G1
+  過去の Gate記録は変更せず、新しい記録を追加します。
+Worker   G1 mode=create class=standard
+Reviewer G1 class=standard
+[8] G1   PASS / GO
+       FINDING 0件（未解決 0）  収束 1ラウンド
+       記録: docs/cli_spec_change_probe/features/text_transform/gates/0008_20260903T050920_g1.md
+Worker   G2 mode=create class=standard
+  範囲外の変更を検出: 1件
+    - docs/cli_spec_change_probe/features/text_transform/gates/0009_20260903T051528_g1.md
+Reviewer G2 class=standard
+[9] G2   BLOCKED / STOP
+       FINDING 0件（未解決 0）  収束 0ラウンド
+       記録: docs/cli_spec_change_probe/features/text_transform/gates/0009_20260903T051323_g2.md
+G1 で停止しています: guard_violation
+[9] G1   BLOCKED / STOP
+       FINDING 0件（未解決 0）  収束 0ラウンド
+       記録: docs/cli_spec_change_probe/features/text_transform/gates/0009_20260903T051528_g1.md
+
+BLOCKED は自動では再開しません。
+原因を解消したうえで、--retry-blocked を明示して再試行してください。
+  python tools/feature_runner.py --feature cli_spec_change_probe/text_transform --retry-blocked
+
+[exited with code 0]

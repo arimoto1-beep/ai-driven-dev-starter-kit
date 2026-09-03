@@ -1,0 +1,8 @@
+prompts/review_feature_source.md を参照してください。
+
+対象機能フォルダ: docs/cli_spec_change_probe/features/text_transform/
+コマンド/アプリ名: cli_spec_change_probe
+対象機能名: text_transform
+実装ファイル: src/cli_spec_change_probe/features/text_transform.py
+テストファイル: tests/cli_spec_change_probe/features/test_text_transform.py
+補足条件: レビューだけ行い、実装ファイルとテストファイルは変更しないでください。

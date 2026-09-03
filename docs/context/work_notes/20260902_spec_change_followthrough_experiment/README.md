@@ -14,11 +14,21 @@
 
 ## 状態
 
-進行中
+完了（実験の実行と記録は完了。branch の整理方法は人間判断待ち）
 
 ## 現在地
 
-（更新中）
+**manual / auto とも実行完了。結果は両方とも PASS。**
+
+```text
+manual : abc123 -> 321cba   src 変更あり（return text -> return text[::-1]）
+auto   : abc123 -> 321cba   src 変更あり（return text -> return text[::-1]）
+```
+
+`01_hypothesis.md` で先に定義した4ケースのうち **ケースB（manual PASS / auto PASS）**。
+**「仕様を変更したのにソースが変わらない」事象は、今回の条件では両モードとも再現しなかった。**
+
+結果の詳細は `03_manual_result.md` / `04_auto_result.md`、比較と仮説評価は `05_comparison.md`。
 
 ## 決定事項
 
@@ -32,11 +42,18 @@
 
 ## 未決事項
 
-（更新中）
+- **3つの実験 branch の整理方法**（人間判断）。merge も push も削除も行っていない
+- 実験中に見つかった改善候補を、正式に扱うかどうか（`05_comparison.md` 12節）
+  - `core.autocrlf=true` による `artifacts_hash` の stale 誤検知
+  - 同一 feature に対する runner 並行実行を防ぐロックが無いこと
+  - オートモードに「変更そのものを見る」工程が無いこと
+- **RETURN ループは今回未検証**（発生しなかった。意図的な不具合は入れていない）
 
 ## 次に行うこと
 
-（更新中）
+なし（実験としては完了）。
+
+再実験する場合の候補は `05_comparison.md` 15節「同条件で複数回試す価値がある」を参照。
 
 ## 付随ファイル
 
@@ -47,10 +64,13 @@
 | `03_manual_result.md` | マニュアルモードでの仕様B追従結果 |
 | `04_auto_result.md` | オートモードでの仕様B追従結果 |
 | `05_comparison.md` | 比較・仮説評価・限界 |
+| `raw/manual/` | マニュアルモード各工程の生出力と、渡した指示文の全文 |
+| `raw/auto/` | オートモードの実行ログ、`--history` / `--status` の生出力 |
 
 ## 作業期間
 
 - 開始: 2026-09-02
+- 終了: 2026-09-03
 
 ## 関連する正式文書
 

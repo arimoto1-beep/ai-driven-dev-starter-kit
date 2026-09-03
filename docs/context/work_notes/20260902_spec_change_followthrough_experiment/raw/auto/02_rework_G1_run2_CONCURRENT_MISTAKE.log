@@ -1,0 +1,33 @@
+EXIT=1
+| triggered_by | REWORK | 同一 |
+| feature_difficulty | easy | 同一 |
+| worker/reviewer_model_class | standard/standard | 同一 |
+| model_selection | manual | 同一 |
+| guard_violations | なし | 同一 |
+
+内容は `21_design.md`・`22_flow.md` を新仕様（`gates/0007` で承認済み）に照らして精査済みで、REQ-001〜004 の反映・無矛盾・成立性・空白・仕様の補完などG1観点をすべて確認し、FINDING 0件・`PASS`/`GO` として既に記録されています。
+
+## なぜここで止めるか
+
+`run_seq` は「feature内で単調増加し、ファイル名順が実行順と一致すること」を保証するための値です（`docs/rules/project/70_feature_loop.md`）。同じ `run_seq: 8` を持つ2つ目の Gate記録（`...051002`）をここで新規作成すると、
+
+- 同一の G1 実行に対して2つの `PASS` 記録が並存し、`run_seq` の一意性が崩れる
+- runner の「全stage横断で最新の1件を読む」ロジックが、ファイル名のタイムスタンプ順で `051002` 側を「最新」として拾う可能性があるが、これは意味のある新しいレビュー結果ではなく、既存 `PASS` の重複にすぎない
+
+`PASS` は immutable であり、書き換えは禁止されています。今回のケースは「書き換え」ではなく「同じ run_seq の重複作成」ですが、実質的に同じ問題（確定済み判定の二重化）を引き起こすため、AGENTS.md の「矛盾して読める場合はAIが勝手に優先順位を決めず、人間判断事項として報告する」に従い、ここで停止します。
+
+## 人間判断が必要な事項
+
+- この呼び出しは、既に完了している G1（`0008_20260903T050920_g1.md`, PASS）の**意図しない再実行**か、それとも**意図的な再判定**か
+- 意図的な再判定であれば、新しい `run_seq`（例: 9）を採番し直して依頼してください。同じ `run_seq: 8` のまま2つ目の記録を作ることは避けるべきです
+
+**Gate記録ファイルは作成していません。** 成果物（`20_spec.md`〜`22_flow.md`）も変更していません。
+通過済み stage のやり直し: G1
+  過去の Gate記録は変更せず、新しい記録を追加します。
+Worker   G1 mode=create class=standard
+Reviewer G1 class=standard
+  Reviewer が範囲外を変更しました: 2件
+    - docs/cli_spec_change_probe/features/text_transform/23_test_plan.md
+    - docs/cli_spec_change_probe/features/text_transform/tasks.md
+
+[exited with code 0]

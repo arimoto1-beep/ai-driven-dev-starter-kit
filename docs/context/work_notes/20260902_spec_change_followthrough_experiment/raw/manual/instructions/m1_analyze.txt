@@ -1,0 +1,17 @@
+prompts/analyze_code_change_impact.md を参照してください。
+
+対象 command/app: cli_spec_change_probe
+対象 feature: text_transform
+実施状態: 一部実施
+変更内容: docs/cli_spec_change_probe/features/text_transform/20_spec.md を更新した。変更内容は git diff を参照してください。
+変更の理由または感じている違和感: 仕様を見直したため
+関連する実装ファイル: src/cli_spec_change_probe/features/text_transform.py
+関連するテストファイル: tests/cli_spec_change_probe/features/test_text_transform.py
+類似機能または比較したい実装: なし
+外部から見える動作を変えるか: まだ分からない
+調査対象範囲: 対象 feature のみ
+変更実施者: 人間
+変更差分の指定: git diff
+コード先行: なし
+すでに実施した検証: 未実施
+補足条件: 分析だけ行い、ファイルは変更しないでください。
