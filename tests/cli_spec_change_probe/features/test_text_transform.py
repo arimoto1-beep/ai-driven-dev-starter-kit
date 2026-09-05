@@ -10,8 +10,8 @@ from cli_spec_change_probe.features.text_transform import transform_text
 
 
 def test_transform_text_returns_mixed_alphanumeric_symbols_unchanged():
-    """TV-001: 英数字と記号が混在した ASCII 文字列をそのまま返す"""
-    assert transform_text("abc123!?") == "abc123!?"
+    """TV-001: 英数字と記号が混在した ASCII 文字列を渡すと、文字順を逆にした文字列を返す"""
+    assert transform_text("abc123!?") == "?!321cba"
 
 
 def test_transform_text_returns_empty_string_for_empty_input():
@@ -41,5 +41,5 @@ def test_transform_text_keeps_repeated_characters_count():
 
 
 def test_transform_text_returns_symbols_and_whitespace_unchanged():
-    """TV-006: 記号・空白だけで構成された文字列を渡すと、そのまま返す"""
-    assert transform_text("! # $") == "! # $"
+    """TV-006: 記号・空白だけで構成された文字列を渡すと、文字順を逆にして返す"""
+    assert transform_text("! # $") == "$ # !"

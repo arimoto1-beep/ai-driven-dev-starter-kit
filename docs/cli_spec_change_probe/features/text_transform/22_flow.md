@@ -1,43 +1,40 @@
-<!--
-このファイルはドキュメントひな形です。
-AIは、この見出し構成を維持して機能ドキュメントを作成してください。
-不要な章がある場合も削除せず、「今回は対象外」と記載してください。
--->
-
 # 関数呼び出し定義
 
 ## 対象機能
 
-`cli_spec_change_probe` / `text_transform`
+`cli_spec_change_probe` の `text_transform` feature（入力文字列の文字順を逆にして返す機能）
 
 ## 処理の入口
 
-- `transform_text(text: str) -> str`（`21_design.md` の関数定義どおり）
-- CLI引数解析・標準出力は `entrypoint.py` の責務であり、本 feature の対象外（`10_overview.md` を参照）
+- CLI entrypoint から `transform_text()` 関数が直接呼び出される
 
 ## CLI実行時の呼び出し流れ
 
-1. entrypoint（対象外）が CLI引数 `--text` を受け取る
-2. entrypoint（対象外）が `transform_text(text)` を呼び出す
-3. `transform_text` が、文字・順序・個数を変更せず入力をそのまま返す
-4. entrypoint（対象外）が戻り値を標準出力へ1行で出力する
+1. entrypoint が CLI 引数から文字列を取得
+2. entrypoint が `transform_text(text)` を呼び出す
+3. `transform_text()` が文字列を逆順にして返す
+4. entrypoint が結果を標準出力に出力
+5. entrypoint が終了コードを返す
 
 ## 呼び出し関係
 
 ```text
-呼び出し元（entrypoint、今回は対象外）
-  → transform_text(text: str) -> str
+entrypoint
+  └─ transform_text(text: str) -> str
 ```
 
 ## 責務の分担
 
 | 関数名 | 責務 |
 |---|---|
-| `transform_text` | 入力文字列を、文字・順序・個数を変更せずそのまま返す |
+| `entrypoint` | CLI 引数解析、`transform_text()` の呼び出し、結果出力、終了コード管理 |
+| `transform_text` | 入力文字列の文字順を逆にして返す（純粋な文字列変換） |
 
 ## エラー時の流れ
 
-- この feature はエラー処理を行わない。`str` 以外の入力に対する挙動は `20_spec.md` の対象外であり、本 flow でも独自の異常系処理を追加しない。
+- 仕様上、feature は `str` 以外の入力型チェックを実装しない
+- 入力型チェックが必要な場合、entrypoint で実施
+- entrypoint で エラーが発生した場合は、エラーメッセージを出力して終了コード非ゼロで終了
 
 ## 実装時の注意点
 
