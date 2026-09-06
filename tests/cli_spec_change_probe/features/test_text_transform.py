@@ -9,9 +9,9 @@ sys.path.insert(0, str(SRC_DIR))
 from cli_spec_change_probe.features.text_transform import transform_text
 
 
-def test_transform_text_returns_mixed_alphanumeric_symbols_unchanged():
-    """TV-001: 英数字と記号が混在した ASCII 文字列をそのまま返す"""
-    assert transform_text("abc123!?") == "abc123!?"
+def test_transform_text_reverses_mixed_alphanumeric_symbols():
+    """TV-001: 英数字と記号が混在した ASCII 文字列を渡すと、文字順を逆にした文字列が返る"""
+    assert transform_text("abc123") == "321cba"
 
 
 def test_transform_text_returns_empty_string_for_empty_input():
@@ -31,15 +31,15 @@ def test_transform_text_returns_str_and_no_stdout(capsys):
 
 
 def test_transform_text_returns_single_character_unchanged():
-    """TV-004: 1文字だけの文字列を渡すと、その1文字をそのまま返す"""
+    """TV-004: 1文字だけの文字列を渡すと、その1文字がそのまま返る（1文字の逆順は元と同一）"""
     assert transform_text("a") == "a"
 
 
-def test_transform_text_keeps_repeated_characters_count():
-    """TV-005: 同じ文字が連続する文字列を渡しても、個数を減らさずそのまま返す"""
+def test_transform_text_all_same_characters_unchanged():
+    """TV-005: 全文字が同一の文字列を渡すと、逆順後も同じ文字列が返る（文字の種類と個数は変わらない）"""
     assert transform_text("aaa") == "aaa"
 
 
-def test_transform_text_returns_symbols_and_whitespace_unchanged():
-    """TV-006: 記号・空白だけで構成された文字列を渡すと、そのまま返す"""
-    assert transform_text("! # $") == "! # $"
+def test_transform_text_reverses_symbols_only():
+    """TV-006: 記号のみで構成された文字列を渡すと、記号も含めて正しく逆順になる"""
+    assert transform_text("!@#") == "#@!"

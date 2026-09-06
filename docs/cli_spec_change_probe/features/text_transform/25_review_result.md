@@ -8,49 +8,49 @@ AIは、この見出し構成を維持してレビュー結果を作成してく
 
 ## レビュー対象
 
-`cli_spec_change_probe` / `text_transform`（CP3、Gate記録 `gates/0006_20260902T232707_cp3.md`）
+`cli_spec_change_probe` / `text_transform`（CP3、Gate記録 `gates/0010_20260905T115313_cp3.md`）
+
+仕様変更後（恒等変換→逆順変換）の新 CP3 成果物レビューです。
 
 ## 参照したファイル
 
-`20_spec.md`、`21_design.md`、`22_flow.md`、`23_test_plan.md`、`24_review_checklist.md`、`tasks.md`、`src/cli_spec_change_probe/features/text_transform.py`、`tests/cli_spec_change_probe/features/test_text_transform.py`、`gates/0001_20260902T230144_cp1.md`〜`0005_20260902T232119_g2.md`
+`20_spec.md`、`21_design.md`、`22_flow.md`、`23_test_plan.md`、`24_review_checklist.md`、`src/cli_spec_change_probe/features/text_transform.py`、`tests/cli_spec_change_probe/features/test_text_transform.py`、`gates/0007_20260905T112925_cp1.md`（CP1 PASS・人間承認済み）、`gates/0008_20260905T113641_g1.md`（G1 PASS）、`gates/0009_20260905T114308_g2.md`（G2 PASS）
 
 ## 実行した確認内容
 
-CP3 のレビュー観点（逆トレース、孤児検出、テストの実効性、修正ループの監査、設計・仕様との突き合わせ、責務分担、baseline 不変、テスト実行）に沿って、`20_spec.md` の REQ-001〜004 を起点に設計・実装・テストへの逆トレースを行った。詳細は Gate記録 `gates/0006_20260902T232707_cp3.md` の FINDING 節を参照。
+CP3 のレビュー観点（逆トレース、孤児検出、テストの実効性、修正ループの監査、設計・仕様との突き合わせ、責務分担、baseline 不変、テスト実行）に沿って、`20_spec.md` の REQ-001〜004 を起点に設計・実装・テストへの逆トレースを行いました。詳細は Gate記録 `gates/0010_20260905T115313_cp3.md` の FINDING 節を参照してください。
 
 ## テスト実行結果
 
-`python -m pytest tests/cli_spec_change_probe/features/test_text_transform.py -v` → 6 passed（TV-001〜006 に対応する6テストすべて成功）。
-
-参考として `python -m pytest`（リポジトリ全体）も実行したが、`tests/tools/test_feature_runner.py` に本 feature と無関係な既存エラー（フィクスチャ環境起因）があることを確認した。本 feature の baseline 対象ファイル（`text_transform.py`・`test_text_transform.py`）には影響しない。
+`python -m pytest tests/cli_spec_change_probe/features/test_text_transform.py -v` → 6 passed（TV-001〜006 に対応するテスト全6件成功）。
 
 ## 仕様との整合
 
-REQ-001（文字・順序・個数を変えずそのまま返す）、REQ-002（空文字列を有効な入力として受け取り空文字列を返す）、REQ-003（`str` を返し標準出力を行わない）、REQ-004（外部ライブラリを追加・使用しない）のすべてを、実装 `transform_text`（`return text` のみ）とテスト（TV-001〜006）が満たしている。仕様にない機能の追加は無い。
+REQ-001（文字順を逆にした文字列を返す。文字の種類と個数は変更しない）、REQ-002（空文字列を有効な入力として受け取り空文字列を返す）、REQ-003（`str` を返し標準出力を行わない）、REQ-004（外部ライブラリを追加・使用しない）のすべてを、実装 `transform_text`（`text[::-1]`）とテスト（TV-001〜006）が満たしています。仕様にない機能の追加はありません。
 
 ## 関数設計との整合
 
-`21_design.md` の関数定義（入力: `text: str`、出力: `str`、型チェック・独自例外を追加しない）と実装は完全に一致する。
+`21_design.md` の関数定義（入力: `text: str`、出力: `str`、型チェック・独自例外を追加しない、標準ライブラリのみ使用）と実装は完全に一致します。
 
 ## 呼び出し定義との整合
 
-`22_flow.md` のシグネチャ（`transform_text(text: str) -> str`）と実装は一致する。CLI引数解析・標準出力は entrypoint 側の責務として今回のスコープ外のまま維持されている。
+`22_flow.md` のシグネチャ（`transform_text(text: str) -> str`）と実装は一致します。CLI引数解析・標準出力は entrypoint 側の責務として今回のスコープ外のまま維持されています。
 
 ## テスト計画との整合
 
-`23_test_plan.md` の観点 TV-001〜006 すべてに対応するテスト関数が存在し、いずれも具体的な観測値（戻り値の一致、`""`、型 `str`、標準出力が空）を検証している。
+`23_test_plan.md` の観点 TV-001〜006 すべてに対応するテスト関数が存在し、いずれも具体的な観測値（戻り値の文字列一致、型が `str`、stdout/stderr が空）を検証しています。
 
 ## feature 実装と feature 単体テストの確認結果
 
-実装は `transform_text` 関数1つのみで、`return text` 以外の処理を持たない。テストはアサーションのないもの・常に真になるものはなく、6件とも観測可能な具体値を検証している。
+実装は `transform_text` 関数1つのみで、`text[::-1]` 以外の処理を持ちません。テストはアサーションのないもの・常に真になるもの・例外の握り潰しはなく、6件とも観測可能な具体値を検証しています。
 
 ## entrypoint や結合試験との責務分担に関する気づき
 
-`entrypoint.py` は本リポジトリにまだ作成されておらず、`text_transform.py` にも CLI引数解析・標準出力の処理は含まれていない。責務の流出は見られない。
+`entrypoint.py` は本リポジトリにまだ作成されておらず、`text_transform.py` にも CLI引数解析・標準出力の処理は含まれていません。責務の流出は見られません。
 
 ## 指定外変更・AIアドリブの有無
 
-なし。実装・テストとも `21_design.md`・`22_flow.md`・`23_test_plan.md` の範囲に収まっている。
+なし。実装・テストとも `21_design.md`・`22_flow.md`・`23_test_plan.md` の範囲に収まっています。
 
 ## 指摘事項
 
@@ -98,4 +98,4 @@ GO
 
 ## 作業後報告
 
-`gates/0006_20260902T232707_cp3.md` を新規作成。本ファイルも新規作成。実装・テストコードは変更していない。テスト実行結果は上記「テスト実行結果」節のとおり。人間判断が必要な事項: CP3 は Human Gate のため、Gate記録の「受け入れ判断」欄への記入は人間が行うこと。
+`gates/0010_20260905T115313_cp3.md` を新規作成。本ファイルを上書き更新（旧 CP3 0006 の恒等変換ベースの内容を逆順変換ベースの内容へ更新）。実装・テストコードは変更していません。テスト実行結果は上記「テスト実行結果」節のとおり（6 passed）。人間判断が必要な事項: CP3 は Human Gate のため、Gate記録の「受け入れ判断」欄への記入は人間が行うこと。
