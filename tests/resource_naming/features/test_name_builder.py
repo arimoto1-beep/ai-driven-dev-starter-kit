@@ -11,8 +11,8 @@ from resource_naming.features.name_builder import build_name
 
 
 @pytest.mark.parametrize("value,expected", [
-    ("abc", "tmp-abc"),
-    ("hello-world", "tmp-hello-world"),
+    ("abc", "prd-abc"),
+    ("hello-world", "prd-hello-world"),
 ])
 def test_build_name_returns_prefixed_string(value, expected):
     """TV-001: 通常の文字列を入力すると prefix と連結した文字列が返る"""
@@ -21,7 +21,7 @@ def test_build_name_returns_prefixed_string(value, expected):
 
 def test_build_name_returns_prefix_only_for_empty_string():
     """TV-002: 空文字列を入力すると prefix のみが返る"""
-    assert build_name("") == "tmp-"
+    assert build_name("") == "prd-"
 
 
 def test_build_name_returns_str_type():

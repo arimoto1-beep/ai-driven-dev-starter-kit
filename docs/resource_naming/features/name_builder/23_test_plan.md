@@ -33,9 +33,9 @@
 
 ## 正常系
 
-- **TV-001**: `build_name("abc")` を呼び出すと `"tmp-abc"` が返ること
-- **TV-001**: `build_name("hello-world")` を呼び出すと `"tmp-hello-world"` が返ること（複数パターンを parameterized test で確認）
-- **TV-002**: `build_name("")` を呼び出すと `"tmp-"` が返ること（空文字列境界値）
+- **TV-001**: `build_name("abc")` を呼び出すと `"prd-abc"` が返ること
+- **TV-001**: `build_name("hello-world")` を呼び出すと `"prd-hello-world"` が返ること（複数パターンを parameterized test で確認）
+- **TV-002**: `build_name("")` を呼び出すと `"prd-"` が返ること（空文字列境界値）
 - **TV-003**: `build_name("abc")` の戻り値が `str` 型であること
 - **TV-004**: `build_name("abc")` を実行した後に標準出力が発生しないこと（`capsys` 等で確認）
 
@@ -67,4 +67,4 @@
 ## 補足
 
 - TV-005（外部ライブラリへの依存なし）は実行時の動作ではなくコード検査（import 文の確認）で確認する。実装レビュー時の静的検査観点とする
-- prefix `tmp-` は `21_design.md` の暫定値である。正式な命名規則が確定した後は、設計・実装・テストの更新が必要
+- prefix は `prd-` と確定済み（G1 PASS 済み `21_design.md` 参照）
