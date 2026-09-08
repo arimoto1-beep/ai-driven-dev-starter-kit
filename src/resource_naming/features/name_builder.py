@@ -1,6 +1,13 @@
-# TODO: prefix は暫定値。正式な命名規則が確定したら _PREFIX を更新すること（21_design.md 参照）
-_PREFIX = "tmp-"
-
-
 def build_name(value: str) -> str:
-    return _PREFIX + value
+    """
+    Build a resource name by adding the prefix to the input value.
+
+    Args:
+        value: The input string to be prefixed.
+
+    Returns:
+        A string with the prefix 'prd-' prepended to the input value.
+        If the input is an empty string, returns only the prefix.
+    """
+    prefix = "prd-"
+    return prefix + value

@@ -11,8 +11,8 @@
 
 - command/app: `resource_naming`
 - feature: `name_builder`
-- 状態: G2 Worker 完了（23_test_plan.md、24_review_checklist.md を作成）。G2 Reviewer のレビュー待ち
-- 最終更新: 2026-09-06
+- 状態: G2 Worker 完了（21_design.md の prefix 確定後、23_test_plan.md と 24_review_checklist.md を更新）。G2 Reviewer のレビュー待ち
+- 最終更新: 2026-09-08
 
 ## 作業メモ
 
@@ -27,5 +27,5 @@
 
 ## 注意点
 
-- prefix `tmp-` は暫定値。正式な命名規則が確定後に設計・実装・テストの更新が必要
+- prefix `prd-` は正式な命名規則として確定。設計・テスト・実装は、この prefix で統一されている
 - 実装開始条件は `auto` 方式（CP1 仕様承認 AND G2 Gate PASS）
