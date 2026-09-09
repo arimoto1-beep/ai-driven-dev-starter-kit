@@ -1,10 +1,13 @@
-﻿# 関数設計
+# 関数設計
 
 ## 対象機能
 
 `resource_naming` / `name_builder`
 
 ## 前提
+
+- 正式な命名規則の参照先: `docs/resource_naming/naming_rules.md`
+- 命名規則書が未確定の間は、暫定prefix `tmp-` を使用する
 
 - 正式な prefix はまだ確定していない
 - 現時点では暫定値 `tmp-` を使用する

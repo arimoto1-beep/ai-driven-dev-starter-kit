@@ -1,4 +1,4 @@
-﻿# 関数呼び出し定義
+# 関数呼び出し定義
 
 ## 対象機能
 
@@ -7,6 +7,10 @@
 ## 処理の入口
 
 `build_name(value: str) -> str`
+
+## 参照する命名規則
+
+正式なprefixは `docs/resource_naming/naming_rules.md` に従う。未確定の間は `tmp-` を使用する。
 
 ## 処理の流れ
 
