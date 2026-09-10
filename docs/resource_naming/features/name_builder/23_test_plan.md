@@ -25,6 +25,8 @@
 
 | 観点ID | 区分 | 観点 | 対応REQ |
 |---|---|---|---|
+| 観点ID | 区分 | 観点 | 対応REQ |
+|---|---|---|---|
 | TV-001 | 正常系 | 通常の文字列を入力すると prefix と連結した文字列が返る | REQ-001, REQ-002 |
 | TV-002 | 境界値 | 空文字列を入力すると prefix のみが返る | REQ-003 |
 | TV-003 | 正常系 | 戻り値の型が str である | REQ-001, REQ-004 |
@@ -33,9 +35,9 @@
 
 ## 正常系
 
-- **TV-001**: `build_name("abc")` を呼び出すと `"tmp-abc"` が返ること
-- **TV-001**: `build_name("hello-world")` を呼び出すと `"tmp-hello-world"` が返ること（複数パターンを parameterized test で確認）
-- **TV-002**: `build_name("")` を呼び出すと `"tmp-"` が返ること（空文字列境界値）
+- **TV-001**: `build_name("abc")` を呼び出すと `"prd-abc"` が返ること
+- **TV-001**: `build_name("hello-world")` を呼び出すと `"prd-hello-world"` が返ること（複数パターンを parameterized test で確認）
+- **TV-002**: `build_name("")` を呼び出すと `"prd-"` が返ること（空文字列境界値）
 - **TV-003**: `build_name("abc")` の戻り値が `str` 型であること
 - **TV-004**: `build_name("abc")` を実行した後に標準出力が発生しないこと（`capsys` 等で確認）
 
@@ -67,4 +69,4 @@
 ## 補足
 
 - TV-005（外部ライブラリへの依存なし）は実行時の動作ではなくコード検査（import 文の確認）で確認する。実装レビュー時の静的検査観点とする
-- prefix `tmp-` は `21_design.md` の暫定値である。正式な命名規則が確定した後は、設計・実装・テストの更新が必要
+- prefix `prd-` は `21_design.md` で確定している（`docs/resource_naming/naming_rules.md` で公式な命名規則が決定）
