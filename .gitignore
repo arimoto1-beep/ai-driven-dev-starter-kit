@@ -6,3 +6,5 @@ venv/
 .env
 .DS_Store
 tools/feature_loop.local
+# runner の実行ロック（docs/rules/project/70_feature_loop.md「保護対象と runner ロック」）
+.feature_runner.lock*

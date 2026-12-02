@@ -12,21 +12,43 @@ docs/rules/project/70_feature_loop.md の設定ブロックから読む。
 """
 import argparse
 import hashlib
+import json
+import os
 import re
+import shutil
 import subprocess
 import sys
+import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 
 CONFIG_DOC = "docs/rules/project/70_feature_loop.md"
 CONFIG_FENCE = "feature_loop"
 LOCAL_OVERRIDE = "tools/feature_loop.local"
+GATE_TEMPLATE = "docs/templates/gate_record_template.md"
 
 WORKER_PROMPT = "prompts/run_stage.md"
 REVIEWER_PROMPT = "prompts/review_stage.md"
 
+VERDICTS = ("PASS", "RETURN", "BLOCKED", "IN_PROGRESS")
 TERMINAL_VERDICTS = {"PASS", "RETURN", "BLOCKED"}
+RECORD_SCHEMA = "gate_record/v2"
 PLACEHOLDER_RE = re.compile(r"^<.*>$")
+
+# 保護対象（70_feature_loop.md「保護対象と runner ロック」）。
+# 設定ファイルの書き換えで対象を減らせないよう、設定ではなくここに固定で持つ。
+PROTECTED_GATE_RECORDS = "docs/*/features/*/gates/*.md"
+PROTECTED_DIRS = ("docs/rules/", "prompts/")
+PROTECTED_FILES = (
+    "tools/feature_runner.py", "tools/cp3_review_html.py", LOCAL_OVERRIDE, GATE_TEMPLATE,
+    "AGENTS.md", "CLAUDE.md", ".gitignore",
+)
+
+LOCK_DIR = ".feature_runner.lock"
+LOCK_VERSION = 1
+LOCK_PHASES = ("runner", "ai", "blocked")
+AI_STOP_WAIT = 10  # Ctrl-C のあと、AI プロセスの終了を待つ秒数
 
 
 # ---------------------------------------------------------------- 基本ユーティリティ
@@ -145,14 +167,66 @@ def gates_dir(root: Path, feature_dir: str) -> Path:
     return root / feature_dir / "gates"
 
 
+def record_seq(path: Path) -> int | None:
+    """ファイル名先頭の連番。数字で始まらなければ None。"""
+    head = path.name.split("_", 1)[0]
+    return int(head) if head.isdigit() else None
+
+
 def list_records(root: Path, feature_dir: str) -> list[Path]:
-    """Gate記録を名前順（= 実行順）で返す。連番プレフィックスが順序を保証する。"""
+    """Gate記録を連番の数値順（= 実行順）で返す。
+
+    名前順では 10000 が 9999 より前に並ぶため、数値で並べる。
+    数字で始まらない名前は末尾に置く（実行系の操作は record_name_problems で停止する）。
+    """
     directory = gates_dir(root, feature_dir)
 
     if not directory.exists():
         return []
 
-    return sorted(p for p in directory.glob("*.md") if p.is_file())
+    def order(path: Path) -> tuple[bool, int, str]:
+        seq = record_seq(path)
+        return (seq is None, seq or 0, path.name)
+
+    return sorted((p for p in directory.glob("*.md") if p.is_file()), key=order)
+
+
+def is_link(path: Path) -> bool:
+    """シンボリックリンクか。Gate記録と保護対象の判定に使う（テストで差し替えられるよう関数にする）。"""
+    return path.is_symlink()
+
+
+def record_name_problems(root: Path, feature_dir: str) -> list[str]:
+    """最新の記録を一意に決められない原因。feature ごとに判定する。"""
+    directory = gates_dir(root, feature_dir)
+
+    if not directory.exists():
+        return []
+
+    problems: list[str] = []
+    by_seq: dict[int, list[str]] = {}
+
+    for path in sorted(directory.glob("*.md")):
+        if is_link(path):
+            problems.append(f"シンボリックリンクの Gate記録があります: {path.name}")
+            continue
+
+        if not path.is_file():
+            continue
+
+        seq = record_seq(path)
+
+        if seq is None:
+            problems.append(f"連番で始まらない名前の Gate記録があります: {path.name}")
+            continue
+
+        by_seq.setdefault(seq, []).append(path.name)
+
+    for seq, files in sorted(by_seq.items()):
+        if len(files) > 1:
+            problems.append(f"連番 {seq} の Gate記録が重複しています: {', '.join(files)}")
+
+    return problems
 
 
 def latest_record(root: Path, feature_dir: str) -> Path | None:
@@ -166,15 +240,8 @@ def latest_record(root: Path, feature_dir: str) -> Path | None:
 
 
 def next_seq(root: Path, feature_dir: str) -> int:
-    records = list_records(root, feature_dir)
-    max_seq = 0
-
-    for path in records:
-        head = path.name.split("_", 1)[0]
-        if head.isdigit():
-            max_seq = max(max_seq, int(head))
-
-    return max_seq + 1
+    seqs = [record_seq(path) for path in list_records(root, feature_dir)]
+    return max([seq for seq in seqs if seq is not None], default=0) + 1
 
 
 def new_record_path(root: Path, feature_dir: str, stage: str) -> Path:
@@ -200,17 +267,67 @@ def rel(root: Path, path: Path) -> str:
 
 
 def section_body(text: str, heading: str) -> str:
-    """`### <heading>` 配下を、次の同レベル以上の見出しまで取得する。"""
-    pattern = rf"^#{{2,3}}\s*{re.escape(heading)}\s*$"
-    match = re.search(pattern, text, flags=re.MULTILINE)
+    """`### <heading>` 配下を、次の同レベル以上の見出しまで取得する（最初の1つ）。"""
+    bodies = section_bodies(text, heading)
+    return bodies[0] if bodies else ""
 
-    if not match:
+
+def heading_pattern(heading: str) -> str:
+    return rf"^#{{2,3}}\s*{re.escape(heading)}\s*$"
+
+
+def section_bodies(text: str, heading: str) -> list[str]:
+    """同じ見出しが複数ある場合も含めて、すべての節の本文を返す。"""
+    bodies = []
+
+    for match in re.finditer(heading_pattern(heading), text, flags=re.MULTILINE):
+        start = match.end()
+        nxt = re.search(r"^#{1,3} .+$", text[start:], flags=re.MULTILINE)
+        bodies.append(text[start:] if not nxt else text[start : start + nxt.start()])
+
+    return bodies
+
+
+# 1行1項目のチェックボックス。行をまたいで一致しないよう、空白は [ \t] に限る。
+CHECKBOX_RE = re.compile(r"^[ \t]*-[ \t]*\[([ xX])\][ \t]*(.*?)[ \t]*$", re.MULTILINE)
+
+
+def approval_boxes(body: str) -> list[tuple[bool, str]]:
+    """承認欄のチェックボックスを (チェック済みか, 正規化した項目の文言) で返す。
+
+    文言は前後の空白を除き、連続する空白を1つにまとめる。
+    """
+    return [
+        (match.group(1).lower() == "x", " ".join(match.group(2).split()))
+        for match in CHECKBOX_RE.finditer(body)
+    ]
+
+
+def approval_items_hash(body: str) -> str:
+    """承認項目の同一性を表すハッシュ。項目がなければ空文字。
+
+    チェック状態を除いた文言を並べ替え、JSON 配列として SHA-256 を計算する。
+    チェックを入れても値は変わらない。項目の欠落・追加・文言の変更・重複は値が変わる。
+    JSON にするのは、項目の区切りを曖昧にしないため（"a, b" と "a" "b" を区別する）。
+    **承認者本人の認証ではない。**
+    """
+    items = sorted(text for _, text in approval_boxes(body))
+
+    if not items:
         return ""
 
-    start = match.end()
-    nxt = re.search(r"^#{1,3} .+$", text[start:], flags=re.MULTILINE)
+    return hashlib.sha256(json.dumps(items, ensure_ascii=False).encode("utf-8")).hexdigest()
 
-    return text[start:] if not nxt else text[start : start + nxt.start()]
+
+def template_approval_hash(root: Path, config: dict[str, str], stage: str) -> str:
+    """Gate記録テンプレートの承認欄から計算した、その stage の承認項目ハッシュ。"""
+    heading = config.get(f"approval_heading_{stage.lower()}", "")
+    template = root / GATE_TEMPLATE
+
+    if not heading or not template.is_file():
+        return ""
+
+    return approval_items_hash(section_body(template.read_text(encoding="utf-8"), heading))
 
 
 def is_approved(record: Path, heading: str) -> bool:
@@ -218,6 +335,9 @@ def is_approved(record: Path, heading: str) -> bool:
 
     「判断してほしいこと」の選択肢は排他なので未チェックが残る。
     そのため承認セクションだけを見る。
+
+    `approval_items_hash` を持つ記録は、承認欄の項目が作成時と同じであることも条件にする。
+    持たない過去の記録は従来どおりの判定（互換性）。
     """
     if not heading:
         return False
@@ -227,9 +347,14 @@ def is_approved(record: Path, heading: str) -> bool:
     if not body.strip():
         return False
 
-    boxes = re.findall(r"^\s*-\s*\[([ xX])\]", body, flags=re.MULTILINE)
+    boxes = approval_boxes(body)
 
-    return bool(boxes) and all(box.lower() == "x" for box in boxes)
+    if not boxes or not all(checked for checked, _ in boxes):
+        return False
+
+    expected = read_front_matter(record).get("approval_items_hash", "")
+
+    return not expected or approval_items_hash(body) == expected
 
 
 def file_hash(path: Path) -> str:
@@ -264,7 +389,10 @@ def git_files(root: Path) -> list[str]:
         if out.returncode != 0:
             continue
 
-        paths.extend(item for item in out.stdout.split("\0") if item)
+        # runner 自身のロック（.gitignore 対象）は、AI の変更として扱わない。
+        # ロックの改変は runner がロックの中身を直接比較して検出する。
+        paths.extend(item for item in out.stdout.split("\0")
+                     if item and not item.startswith(LOCK_DIR))
 
     return paths
 
@@ -324,6 +452,689 @@ def is_allowed(path: str, allowed: list[str]) -> bool:
 
 def check_guard(changed: list[str], allowed: list[str]) -> list[str]:
     return [path for path in changed if not is_allowed(path, allowed)]
+
+
+# ---------------------------------------------------------------- 保護対象
+
+
+def protected_paths(root: Path) -> list[str]:
+    """保護対象の一覧。git の無視対象かどうかに関係なく、ファイルを直接探す。"""
+    names = {p.relative_to(root).as_posix() for p in root.glob(PROTECTED_GATE_RECORDS)}
+
+    for directory in PROTECTED_DIRS:
+        base = root / directory
+        if base.is_dir():
+            names.update(
+                p.relative_to(root).as_posix() for p in base.rglob("*")
+                if p.is_file() or p.is_symlink()
+            )
+
+    names.update(name for name in PROTECTED_FILES
+                 if (root / name).exists() or (root / name).is_symlink())
+
+    return sorted(names)
+
+
+def read_protected(root: Path) -> dict[str, bytes]:
+    """保護対象の内容。存在しないファイルは含めない（= 「存在しない」という状態）。"""
+    contents: dict[str, bytes] = {}
+
+    for name in protected_paths(root):
+        path = root / name
+
+        if is_link(path):
+            # リンクは参照先の内容ではなく「リンクであること」で表す。
+            # 同じ内容のリンクへ置き換えられても、変更として検出するため（F-04）。
+            try:
+                target = os.readlink(path)
+            except OSError:
+                target = "?"
+            contents[name] = b"<symlink>" + str(target).encode("utf-8", "replace")
+            continue
+
+        try:
+            contents[name] = path.read_bytes() if path.is_file() else b"<not a regular file>"
+        except OSError:
+            contents[name] = b"<unreadable>"
+
+    return contents
+
+
+def content_hash(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def manifest_of(contents: dict[str, bytes]) -> dict[str, str]:
+    return {name: content_hash(data) for name, data in contents.items()}
+
+
+def changed_paths(before: dict[str, str], after: dict[str, str]) -> list[str]:
+    """2つのマニフェストの間で、作成・変更・削除されたパス。"""
+    return sorted(name for name in set(before) | set(after) if before.get(name) != after.get(name))
+
+
+# ---------------------------------------------------------------- プロセスの生存確認
+
+
+def process_alive(pid: int) -> bool | None:
+    """プロセスが動作中か。判定できなければ None（安全側に「動作中かもしれない」）。
+
+    Windows では os.kill(pid, 0) がプロセスを終了させるため使わない。
+    """
+    if not isinstance(pid, int) or pid <= 0:
+        return None
+
+    if os.name == "nt":
+        return _process_alive_windows(pid)
+
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return None
+
+    return True
+
+
+def _process_alive_windows(pid: int) -> bool | None:
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+
+    process_query_limited_information = 0x1000
+    error_access_denied = 5
+    error_invalid_parameter = 87
+    still_active = 259
+
+    handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
+
+    if not handle:
+        error = ctypes.get_last_error()
+        if error == error_invalid_parameter:
+            return False      # その pid のプロセスは存在しない
+        if error == error_access_denied:
+            return True       # 存在するが情報を読めない
+        return None
+
+    try:
+        code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return None
+        return code.value == still_active
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+# ---------------------------------------------------------------- runner ロック
+#
+# 正本: 70_feature_loop.md「保護対象と runner ロック」
+#
+#   phase: runner   runner が動作中。AI プロセスはいない
+#   phase: ai       AI プロセスを起動した、または起動しようとしている
+#   phase: blocked  保護対象の異常を検出し、復元を待っている
+#
+# manifest は「正常な状態」の保護対象ハッシュ。allowed は、その後に runner が書いた記録
+# （pending = 登録済み・未書き込み、written = 書き込み済み）。
+
+
+class LockBusy(Exception):
+    """ロックを取得できない（別の runner が実行中、または引き継ぎ中）。"""
+
+
+# このプロセスが現在保持しているロックの token。同じプロセスの二重実行を区別する。
+_HELD_TOKENS: set[str] = set()
+
+# AI プロセスの起動時に pid を記録する先（run_ai から使う）。
+_ACTIVE_LOCK: "RunnerLock | None" = None
+
+
+def lock_path(root: Path) -> Path:
+    return root / LOCK_DIR
+
+
+def write_atomic(path: Path, data: bytes, temp_dir: Path) -> None:
+    """一時ファイルへ書いてから置き換える。途中で中断しても壊れた内容を残さない。"""
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    temp = temp_dir / f"{path.name}.tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    temp.write_bytes(data)
+
+    for attempt in range(20):
+        try:
+            os.replace(temp, path)
+            return
+        except PermissionError:
+            # Windows では、他のプロセスが読んでいる間は置き換えられないことがある
+            if attempt == 19:
+                temp.unlink(missing_ok=True)
+                raise
+            time.sleep(0.05)
+
+
+def lock_data_problem(data) -> str:
+    """lock.json の内容が不正なら理由を返す。"""
+    if not isinstance(data, dict):
+        return "lock.json の形式が不正です"
+
+    expected = {
+        "version": int, "phase": str, "token": str, "runner_pid": int, "feature": str,
+        "stage": str, "record": str, "backup": str, "manifest": dict, "allowed": dict,
+    }
+
+    for key, kind in expected.items():
+        if not isinstance(data.get(key), kind):
+            return f"lock.json の項目 {key} がありません、または不正です"
+
+    if data["version"] != LOCK_VERSION:
+        return f"lock.json の版が不明です: {data['version']}"
+
+    if data["phase"] not in LOCK_PHASES:
+        return f"lock.json の phase が不明です: {data['phase']!r}"
+
+    if "ai_pid" in data and data["ai_pid"] is not None and not isinstance(data["ai_pid"], int):
+        return "lock.json の ai_pid が不正です"
+
+    if not all(isinstance(v, str) for v in data["manifest"].values()):
+        return "lock.json の manifest が不正です"
+
+    for entry in data["allowed"].values():
+        if (not isinstance(entry, dict) or not isinstance(entry.get("hash"), str)
+                or entry.get("status") not in ("pending", "written")):
+            return "lock.json の allowed が不正です"
+
+    return ""
+
+
+def load_lock_json(base: Path) -> tuple[str, dict]:
+    try:
+        data = json.loads((base / "lock.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return "broken", {"reason": "lock.json がありません（作成または引き継ぎの途中で中断された可能性があります）"}
+    except (OSError, ValueError):
+        return "broken", {"reason": "lock.json を読めません"}
+
+    problem = lock_data_problem(data)
+
+    return ("broken", {"reason": problem}) if problem else ("ok", data)
+
+
+def read_lock(root: Path) -> tuple[str, dict]:
+    """ロックの状態を読む。読み取り専用。
+
+    戻り値: ("none", {}) / ("ok", lock.json の内容) / ("broken", {"reason": ...})
+    **壊れたロックを、ロックなしとして扱わない。**
+    """
+    base = lock_path(root)
+
+    if not base.exists():
+        return "none", {}
+
+    if not base.is_dir():
+        return "broken", {"reason": f"{LOCK_DIR} がディレクトリではありません"}
+
+    if (base / "takeover").exists():
+        return "broken", {"reason": "ロックの引き継ぎが途中で中断されています"}
+
+    return load_lock_json(base)
+
+
+def new_lock_data(root: Path, ctx: dict[str, str], token: str) -> dict:
+    return {
+        "version": LOCK_VERSION,
+        "phase": "runner",
+        "token": token,
+        "runner_pid": os.getpid(),
+        "ai_pid": None,
+        "feature": f"{ctx['app']}/{ctx['feature']}",
+        "stage": "",
+        "record": "",
+        "backup": "",
+        "backup_seq": 0,
+        "started_at": now().isoformat(timespec="seconds"),
+        "manifest": manifest_of(read_protected(root)),
+        "allowed": {},
+    }
+
+
+class LockLost(Exception):
+    """runner ロックの所有権を確認できない（別の runner が取得した可能性がある）。"""
+
+
+class RunnerLock:
+    """このプロセスが保持している runner ロック。
+
+    ``expected`` は、ロックディレクトリの中身として runner 自身が書いた内容（比較基準）。
+    **runner が書いたものだけで更新し、ディスクから読み直して作り直さない。**
+    読み直すと、AI による改変が比較基準に取り込まれてしまうため（F-02）。
+    """
+
+    def __init__(self, root: Path, data: dict):
+        self.root = root
+        self.data = data
+        self.backup_contents: dict[str, bytes] = {}
+        self.written: dict[str, bytes] = {}
+        # 取得時・引き継ぎ時の中身を基準にする（それ以前の内容は検証できない）
+        self.expected = self.fingerprint()
+        self.tamper_seen = False
+        self.lost = False
+
+    @property
+    def base(self) -> Path:
+        return lock_path(self.root)
+
+    @property
+    def phase(self) -> str:
+        return self.data["phase"]
+
+    def fingerprint(self) -> dict[str, str]:
+        """ロックディレクトリの中身（一時ファイルを除く）。AI による改変の検出に使う。"""
+        if not self.base.is_dir():
+            return {}
+
+        return {
+            p.relative_to(self.base).as_posix(): content_hash(p.read_bytes())
+            for p in self.base.rglob("*")
+            if p.is_file() and ".tmp-" not in p.name
+        }
+
+    def _forget(self, prefix: str) -> None:
+        for key in [key for key in self.expected if key.startswith(prefix)]:
+            del self.expected[key]
+
+    def _check_unchanged(self) -> None:
+        """書き込みの直前に、runner の知らない変更がないかを確認する。"""
+        if self.fingerprint() != self.expected:
+            self.tamper_seen = True
+
+    def owned(self) -> bool:
+        status, current = read_lock(self.root)
+        return status == "ok" and current.get("token") == self.data["token"]
+
+    def save(self) -> None:
+        """lock.json を書く。他の runner のロックには書き込まない。"""
+        self._check_unchanged()
+
+        if not self.owned():
+            raise SystemExit("runner ロックの持ち主が変わっています。処理を中止します。")
+
+        self._write_json()
+
+    def _write_json(self) -> None:
+        text = json.dumps(self.data, ensure_ascii=False, indent=1, sort_keys=True).encode("utf-8")
+        write_atomic(self.base / "lock.json", text, self.base)
+        self.expected["lock.json"] = content_hash(text)
+
+    def tampered(self) -> bool:
+        # 引き継ぎの印や、ロックの置き換え（ファイル以外の変化）も改変として扱う
+        return (self.tamper_seen or self.fingerprint() != self.expected
+                or self.ownership() != "mine")
+
+    def ownership(self) -> str:
+        """書き戻してよいか。mine（自分のロック）/ absent（ロックがない）/ other / unknown。
+
+        他の runner は lock.json を一時ファイル経由で完全な形で書くため、
+        token を持つ有効な lock.json は、その token の runner のものとみなす。
+        token のない、または読めない lock.json は他の runner が作るものではない（AI の改変）。
+        lock.json がない、または引き継ぎの印がある場合は、他の runner が作成・引き継ぎの
+        途中である可能性を否定できない。
+        """
+        base = self.base
+
+        if not base.exists() and not base.is_symlink():
+            return "absent"
+
+        if not base.is_dir() or base.is_symlink() or (base / "takeover").exists():
+            return "unknown"
+
+        path = base / "lock.json"
+
+        if not path.exists():
+            return "unknown"
+
+        try:
+            current = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return "mine"
+
+        token = current.get("token") if isinstance(current, dict) else None
+
+        if isinstance(token, str) and token != self.data["token"]:
+            return "other"
+
+        return "mine"
+
+    def rewrite_from_memory(self) -> bool:
+        """AI がロックを改変・削除した場合に、runner の記憶から書き戻す。
+
+        別の runner のロック、または所有権を確認できないロックには触れず、False を返す（F-03）。
+        """
+        state = self.ownership()
+
+        if state in ("other", "unknown"):
+            self.lost = True
+            return False
+
+        if state == "absent":
+            try:
+                self.base.mkdir()
+            except FileExistsError:
+                # 書き戻そうとした間に、別の runner が取得した
+                self.lost = True
+                return False
+        else:
+            # 自分のロック。ディレクトリ自体は残したまま（他の runner に取得させない）、中身を作り直す
+            for path in sorted(self.base.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+                if path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(path, ignore_errors=True)
+                else:
+                    path.unlink(missing_ok=True)
+
+        self.expected = {}
+
+        if self.data["backup"]:
+            self._write_backup(self.data["backup"], self.backup_contents)
+
+        for name, data in self.written.items():
+            self._write_copy(name, data)
+
+        self._write_json()
+        self.tamper_seen = False
+        return True
+
+    def _write_backup(self, name: str, contents: dict[str, bytes]) -> None:
+        for rel_path, data in contents.items():
+            target = self.base / name / rel_path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            self.expected[f"{name}/{rel_path}"] = content_hash(data)
+
+    def _write_copy(self, name: str, data: bytes) -> None:
+        target = self.base / "written" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        self.expected[f"written/{name}"] = content_hash(data)
+
+    def _remove_backup(self, name: str) -> None:
+        if name:
+            shutil.rmtree(self.base / name, ignore_errors=True)
+            self._forget(f"{name}/")
+
+    def begin_ai(self, stage: str, record: Path, contents: dict[str, bytes]) -> None:
+        """AI を起動する直前。保護対象の写しをディスクへ残してから phase: ai にする。"""
+        global _ACTIVE_LOCK
+
+        # ロックの feature と Gate記録のパスを一致させる（異常終了の記録先を決める根拠。F-05）
+        if not rel(self.root, record).startswith(feature_gates_dir(self.data["feature"])):
+            raise SystemExit(
+                f"内部エラー: Gate記録 {rel(self.root, record)} が、runner ロックの feature"
+                f"（{self.data['feature']}）のものではありません。AI を起動せずに停止します。"
+            )
+
+        self._check_unchanged()
+        seq = int(self.data.get("backup_seq", 0)) + 1
+        name = f"before-{seq}"
+        self._write_backup(name, contents)
+        old = self.data["backup"]
+
+        self.data.update(
+            phase="ai", stage=stage, record=rel(self.root, record), backup=name,
+            backup_seq=seq, manifest=manifest_of(contents), allowed={}, ai_pid=None,
+        )
+        self.backup_contents = contents
+        self.save()
+        self._remove_backup(old)
+
+        _ACTIVE_LOCK = self
+
+    def note_ai_pid(self, pid: int) -> None:
+        """AI の pid を記録する。
+
+        記録の前に改変を確認し、改変があっても比較基準には取り込まない（F-02）。
+        自分のロックと確認できなければ書かない（別の runner の状態を上書きしない）。
+        """
+        self._check_unchanged()
+
+        if self.ownership() != "mine" or not self.owned():
+            self.tamper_seen = True
+            return
+
+        self.data["ai_pid"] = pid
+        self._write_json()
+
+    def end_ai(self) -> None:
+        global _ACTIVE_LOCK
+        _ACTIVE_LOCK = None
+
+    def accept(self) -> None:
+        """AI の結果を受け入れ、現在の保護対象を正常な状態とする。"""
+        old = self.data["backup"]
+        self.data.update(phase="runner", ai_pid=None, backup="", allowed={},
+                         manifest=manifest_of(read_protected(self.root)))
+        self.backup_contents = {}
+        self.save()
+        self._remove_backup(old)
+
+    def block(self) -> None:
+        """保護対象の異常。正常な状態（manifest）は実行前のまま残す。"""
+        self.data.update(phase="blocked", ai_pid=None)
+        self.save()
+
+    def write_record(self, path: Path, text: str, gate: str = "") -> None:
+        """runner の記録を書く。先に登録し、書き込み後に完了を記録する。
+
+        書き込み前に中断された（pending のまま存在しない）場合と、
+        書き込み後に失われた（written なのに存在しない）場合を区別できる。
+        ``gate`` は、書き直しが必要になったときに使う stage（設定ではなくロックに残す）。
+        """
+        data = text.encode("utf-8")
+        key = rel(self.root, path)
+
+        self.data["allowed"][key] = {"hash": content_hash(data), "status": "pending", "gate": gate}
+        self.save()
+
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_atomic(path, data, self.base)
+
+        self._write_copy(path.name, data)
+        self.written[path.name] = data
+
+        self.data["allowed"][key]["status"] = "written"
+        self.save()
+
+    def restore_problems(self) -> list[str]:
+        """現在の保護対象が、正常な状態（manifest + allowed）と一致しない点。読み取り専用。"""
+        return lock_restore_problems(self.root, self.data)
+
+    def reset(self, ctx: dict[str, str]) -> None:
+        """復元を確認した後、新しい実行（``ctx`` の feature）のために phase: runner へ戻す。
+
+        引き継いだロックの feature は前回の実行のもの。新しい実行の feature に更新する（F-05）。
+        """
+        self._check_unchanged()
+        shutil.rmtree(self.base / "written", ignore_errors=True)
+        self._forget("written/")
+
+        for path in self.base.glob("before-*"):
+            self._remove_backup(path.name)
+
+        self.data.update(phase="runner", feature=f"{ctx['app']}/{ctx['feature']}",
+                         stage="", record="", backup="", ai_pid=None,
+                         allowed={}, manifest=manifest_of(read_protected(self.root)))
+        self.backup_contents = {}
+        self.written = {}
+        self.save()
+
+    def release(self) -> None:
+        """ロックを解放する。自分のロックでなければ触れない。"""
+        _HELD_TOKENS.discard(self.data["token"])
+
+        if not self.owned():
+            return
+
+        trash = self.root / f"{LOCK_DIR}.del-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+
+        try:
+            os.rename(self.base, trash)
+        except OSError as error:
+            # 解放できなくても安全側（ロックが残る）。次の実行で、持ち主の終了と保護対象を確認して引き継ぐ
+            show(f"runner ロックを解放できませんでした（{error}）。次の実行で確認して引き継ぎます。")
+            return
+
+        shutil.rmtree(trash, ignore_errors=True)
+
+    def finish(self) -> None:
+        """cmd_run の終了時。phase: runner のときだけ解放する（ai / blocked は残す）。"""
+        self.end_ai()
+
+        if self.phase == "runner" and not self.lost:
+            self.release()
+        else:
+            _HELD_TOKENS.discard(self.data["token"])
+
+
+def lock_restore_problems(root: Path, data: dict) -> list[str]:
+    """保護対象の現在の状態と、ロックに記録した正常な状態の差分。読み取り専用。"""
+    current = manifest_of(read_protected(root))
+    expected = data["manifest"]
+    allowed = data["allowed"]
+    backup = f"{LOCK_DIR}/{data['backup']}/" if data.get("backup") else "git"
+    problems = []
+
+    for name in sorted(set(current) | set(expected) | set(allowed)):
+        if name in allowed:
+            entry = allowed[name]
+            if current.get(name) == entry["hash"]:
+                continue
+            if name not in current and entry["status"] == "pending":
+                continue
+            if name not in current:
+                problems.append(f"{name}: runner の記録が失われています"
+                                f"（{LOCK_DIR}/written/ から戻してください）")
+            else:
+                problems.append(f"{name}: runner の記録が変更されています"
+                                f"（{LOCK_DIR}/written/ から戻してください）")
+            continue
+
+        if expected.get(name) == current.get(name):
+            continue
+
+        if name not in expected:
+            problems.append(f"{name}: 実行前には存在しなかったファイルです"
+                            "（gates/quarantine/ などへ移すか、削除してください）")
+        elif name not in current:
+            problems.append(f"{name}: 削除されています（{backup} の写しから戻してください）")
+        else:
+            problems.append(f"{name}: 変更されています（{backup} の写しから戻してください）")
+
+    return problems
+
+
+def acquire_lock(root: Path, ctx: dict[str, str]) -> RunnerLock:
+    """ロックを取得する。ディレクトリ作成はアトミックなので、取得できるのは1つだけ。"""
+    base = lock_path(root)
+
+    try:
+        base.mkdir()
+    except FileExistsError as error:
+        raise LockBusy("別の runner がロックを保持しています") from error
+
+    token = uuid.uuid4().hex
+    lock = RunnerLock(root, new_lock_data(root, ctx, token))
+    lock._write_json()
+    _HELD_TOKENS.add(token)
+    return lock
+
+
+def take_over_lock(root: Path, seen: dict) -> RunnerLock | None:
+    """終了した runner のロックを引き継ぐ。引き継げるのは1つの runner だけ。"""
+    base = lock_path(root)
+    marker = base / "takeover"
+
+    try:
+        marker.mkdir()
+    except OSError:
+        return None
+
+    status, current = load_lock_json(base)
+
+    if status != "ok" or current.get("token") != seen.get("token"):
+        marker.rmdir()
+        return None
+
+    token = uuid.uuid4().hex
+    current.update(token=token, runner_pid=os.getpid())
+    lock = RunnerLock(root, current)
+    lock._write_json()
+    _HELD_TOKENS.add(token)
+    marker.rmdir()
+    lock.expected = lock.fingerprint()
+    return lock
+
+
+def owner_alive(data: dict) -> bool | None:
+    """ロックの持ち主の runner が動作中か。
+
+    同じプロセスの過去の呼び出しが残したロック（このプロセスが保持していない token）は、
+    終了したものとして扱う。
+    """
+    if data["token"] in _HELD_TOKENS:
+        return True
+
+    if data["runner_pid"] == os.getpid():
+        return False
+
+    return process_alive(data["runner_pid"])
+
+
+def describe_lock(root: Path) -> list[str]:
+    """ロックの状態を人間向けに説明する。読み取り専用（何も書かない）。"""
+    status, data = read_lock(root)
+
+    if status == "none":
+        return []
+
+    if status == "broken":
+        return [
+            f"runner ロックが壊れています（{LOCK_DIR}/）: {data['reason']}",
+            "  検証に使う情報がないため、自動では解除しません。実行系の操作はすべて停止します。",
+            "  git と before-*/ の写しで保護対象を確認したうえで、例外操作としてロックを削除するしかありません",
+            "  （失われる保証は docs/rules/project/70_feature_loop.md「保護対象と runner ロック」を参照）。",
+        ]
+
+    alive = owner_alive(data)
+    lines = [f"runner ロック: phase={data['phase']}（{data['feature']} / {data['stage'] or '-'}）"]
+
+    if data["phase"] == "blocked":
+        lines.append("  保護対象の異常を検出しました。保護対象の復元を待っています。")
+    elif data["phase"] == "ai":
+        lines.append(f"  AI プロセスの実行中、または終了を確認できていません（ai_pid={data.get('ai_pid')}）。")
+    else:
+        lines.append("  runner の実行中、または前回の runner が途中で終了しました。")
+
+    lines.append(f"  runner_pid={data['runner_pid']}（{ {True: '動作中', False: '終了', None: '判定できない'}[alive] }）")
+
+    problems = lock_restore_problems(root, data)
+
+    if problems:
+        lines.append("  復元が必要な差分:")
+        lines.extend(f"    - {problem}" for problem in problems)
+    elif data["phase"] == "blocked":
+        lines.append("  保護対象は正常な状態と一致しています。次の実行系の操作でロックを解除します。")
+
+    return lines
+
+
+def note_ai_started(pid: int) -> None:
+    """run_ai から呼ぶ。AI プロセスの pid をロックへ記録する（強制終了後の生存確認に使う）。"""
+    if _ACTIVE_LOCK is not None:
+        _ACTIVE_LOCK.note_ai_pid(pid)
 
 
 # ---------------------------------------------------------------- 仕様 baseline
@@ -565,6 +1376,46 @@ def stale_stages(root: Path, config: dict[str, str], ctx: dict[str, str],
     return stale
 
 
+def missing_upstream(root: Path, config: dict[str, str], ctx: dict[str, str],
+                     stage: str) -> list[str]:
+    """stage より上流で、まだ通過していない Gate（F-01）。
+
+    - 仕様 stage は、人間の承認済みの記録があることを通過とみなす
+    - それ以外は、PASS 記録があることを通過とみなす
+    - PASS 記録がない（no_pass）は未通過。artifacts_hash のない旧形式の PASS（unknown）は通過
+    """
+    stages = split_list(config.get("stages", ""))
+
+    if stage not in stages:
+        return []
+
+    missing = []
+
+    for upstream in stages[: stages.index(stage)]:
+        if upstream == spec_stage(config):
+            approval, _ = find_spec_approval(root, config, ctx["feature_dir"])
+            if approval is None:
+                missing.append(upstream)
+        elif latest_pass_of_stage(root, ctx["feature_dir"], upstream) is None:
+            missing.append(upstream)
+
+    return missing
+
+
+def report_missing_upstream(root: Path, config: dict[str, str], ctx: dict[str, str],
+                            stage: str) -> bool:
+    """上流の Gate が未通過なら、理由を示して True を返す（記録は作らない）。"""
+    missing = missing_upstream(root, config, ctx, stage)
+
+    if not missing:
+        return False
+
+    show(f"{stage} より上流の Gate を通過していません: {', '.join(missing)}")
+    show("必要な工程を飛ばさないため、停止します（記録は作りません）。")
+    show(f"  上流から実行し直してください。例: --rework {missing[0]}")
+    return True
+
+
 def describe_stale(config: dict[str, str], stale: list[str]) -> list[str]:
     """stale 検出時に人間へ出す案内。runner は自動で再開しない。"""
     stages = split_list(config.get("stages", ""))
@@ -661,6 +1512,40 @@ def pending_human_note(root: Path, config: dict[str, str], feature_dir: str,
     return "" if is_note_processed(root, feature_dir, record) else note
 
 
+def is_upstream(stages: list[str], target: str, gate: str) -> bool:
+    """target が gate より厳密に上流の stage か。"""
+    return target in stages and gate in stages and stages.index(target) < stages.index(gate)
+
+
+def current_position(root: Path, config: dict[str, str], feature_dir: str) -> str:
+    """現在位置 = 通常の実行で次に扱う stage。完了後は最後の stage。決められなければ空。"""
+    stages = split_list(config.get("stages", ""))
+    action = resolve_action(root, config, feature_dir)
+
+    return action.stage if action.stage in stages else ""
+
+
+def position_problem(root: Path, config: dict[str, str], feature_dir: str,
+                     option: str, stage: str) -> str:
+    """明示操作で、現在位置より下流の stage を指定していないか。
+
+    下流を指定すると、必要な Gate や人間の承認を経ずに先へ進めてしまう。
+    """
+    stages = split_list(config.get("stages", ""))
+    position = current_position(root, config, feature_dir)
+
+    if not position:
+        return f"{option} を受け付けません。現在位置（次に扱う stage）を決められません。"
+
+    if stages.index(stage) > stages.index(position):
+        return (
+            f"{option} {stage} は受け付けません。現在位置（{position}）より下流の stage です。\n"
+            f"必要な Gate や人間の承認を経ずに先へ進めないため、{position} 以前の stage を指定してください。"
+        )
+
+    return ""
+
+
 def resolve_action(root: Path, config: dict[str, str], feature_dir: str) -> Action:
     """全stage横断で最新の Gate記録から、次にすべきことを決める。"""
     stages = split_list(config.get("stages", ""))
@@ -678,12 +1563,19 @@ def resolve_action(root: Path, config: dict[str, str], feature_dir: str) -> Acti
     gate = front.get("gate", "")
 
     if verdict == "IN_PROGRESS":
+        if gate not in stages:
+            return Action("error", gate, record, f"gate が不正です: {gate!r}")
         return Action("fix", gate, record)
 
     if verdict == "RETURN":
         target = front.get("return_to", "")
-        if target not in stages:
-            return Action("error", gate, record, f"return_to が不正です: {target!r}")
+        if not is_upstream(stages, target, gate):
+            # 自分自身・下流への RETURN は、必要な工程を飛ばすことになる
+            return Action(
+                "error", gate, record,
+                f"return_to が不正です（現在の gate より上流の stage が必要）: "
+                f"gate={gate!r} return_to={target!r}",
+            )
         return Action("run", target, record)
 
     if verdict == "BLOCKED":
@@ -868,7 +1760,8 @@ def build_reviewer_instruction(stage: str, ctx: dict[str, str], record: Path,
                                violations: list[str], human_note: str,
                                config: dict[str, str], setup: dict, mode: str,
                                spec_hash: str = "",
-                               artifacts_hash: str = "") -> str:
+                               artifacts_hash: str = "",
+                               approval_items_hash: str = "") -> str:
     lines = [
         f"{REVIEWER_PROMPT} を参照してください。",
         "",
@@ -876,6 +1769,7 @@ def build_reviewer_instruction(stage: str, ctx: dict[str, str], record: Path,
         f"mode: {mode}",
         f"spec_hash: {spec_hash}",
         f"artifacts_hash: {artifacts_hash}",
+        f"approval_items_hash: {approval_items_hash}",
         f"対象機能フォルダ: {ctx['feature_dir']}/",
         f"コマンド/アプリ名: {ctx['app']}",
         f"対象機能名: {ctx['feature']}",
@@ -918,8 +1812,28 @@ def build_argv(config: dict[str, str], instruction: str, model: str) -> list[str
 
 
 def run_ai(root: Path, argv: list[str]) -> int:
-    result = subprocess.run(argv, cwd=root)
-    return result.returncode
+    """AI CLI を起動し、終了を待つ。
+
+    起動した pid はロックへ記録する（runner が強制終了された後の生存確認に使う）。
+    Ctrl-C のあと AI の終了を確認できた場合は 130 を返す（書かれた記録を受け入れない）。
+    終了を確認できない場合は KeyboardInterrupt を送出する（ロックは phase: ai のまま残る）。
+    """
+    try:
+        process = subprocess.Popen(argv, cwd=root)
+    except OSError as error:
+        show(f"  AI CLI を起動できません: {error}")
+        return 127
+
+    note_ai_started(process.pid)
+
+    try:
+        return process.wait()
+    except KeyboardInterrupt:
+        try:
+            process.wait(timeout=AI_STOP_WAIT)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            raise KeyboardInterrupt from None
+        return 130
 
 
 # ---------------------------------------------------------------- 表示
@@ -956,6 +1870,23 @@ def summarize(root: Path, record: Path) -> str:
 
 def cmd_status(root: Path, config: dict[str, str], ctx: dict[str, str]) -> int:
     feature_dir = ctx["feature_dir"]
+    lock_lines = describe_lock(root)
+    name_problems = record_name_problems(root, feature_dir)
+
+    if lock_lines or name_problems:
+        # 読み取り専用。ロックの解除も記録の作成もしない。
+        # 検証されていない記録が残っている可能性があるため、承認や baseline の詳細は表示しない。
+        show(f"feature: {ctx['app']}/{ctx['feature']}")
+        show(f"記録数: {len(list_records(root, feature_dir))}")
+        show()
+        for line in lock_lines:
+            show(line)
+        for problem in name_problems:
+            show(f"Gate記録の問題: {problem}")
+        show()
+        show("次の動作: 停止（上記を解消するまで、実行系の操作は受け付けません）")
+        return 0
+
     action = resolve_action(root, config, feature_dir)
     record = latest_record(root, feature_dir)
     spec_preflight_ok: bool | None = None
@@ -1028,6 +1959,9 @@ def cmd_status(root: Path, config: dict[str, str], ctx: dict[str, str]) -> int:
     ):
         # 製造の手前で止まる場合は、既存の Manufacturing Preflight の説明を優先する
         show(f"次の動作: Manufacturing Preflight で停止 (stage={action.stage})")
+    elif action.kind in ("done", "await_human") and missing_upstream(root, config, ctx, action.stage):
+        show(f"次の動作: 上流の Gate が未通過のため停止 "
+             f"({', '.join(missing_upstream(root, config, ctx, action.stage))})")
     elif stale:
         show(f"次の動作: 通過済み成果物の変更を検出したため停止 ({', '.join(stale)})")
         for line in describe_stale(config, stale)[1:]:
@@ -1053,6 +1987,13 @@ def cmd_status(root: Path, config: dict[str, str], ctx: dict[str, str]) -> int:
 
 def cmd_history(root: Path, ctx: dict[str, str]) -> int:
     records = list_records(root, ctx["feature_dir"])
+
+    # 読み取り専用。ロックが残っていれば、その状態を先に示す
+    for line in describe_lock(root):
+        show(line)
+
+    for problem in record_name_problems(root, ctx["feature_dir"]):
+        show(f"Gate記録の問題: {problem}")
 
     if not records:
         show("Gate記録がありません。")
@@ -1159,11 +2100,16 @@ def compute_causality(root: Path, feature_dir: str, stage: str,
 def write_runner_record(root: Path, ctx: dict[str, str], stage: str, reason: str,
                         detail: str, previous: Path | None,
                         violations: list[str] | None = None,
-                        setup: dict | None = None) -> Path:
+                        setup: dict | None = None,
+                        lock: "RunnerLock | None" = None,
+                        restore: list[str] | None = None) -> Path:
     """runner 自身が処理継続を禁止した場合の BLOCKED記録を新規作成する。
 
     画面ではなくファイルが正式記録であるため、runner が止めた場合も記録を残す。
     既存の確定記録は書き換えない。
+
+    ``lock`` がある場合は、ロックへ登録してから書く（中断の区別のため）。
+    ``restore`` は、元の状態へ戻すまで再開できない保護対象の差分（証跡）。
     """
     record = new_record_path(root, ctx["feature_dir"], stage)
     record.parent.mkdir(parents=True, exist_ok=True)
@@ -1238,6 +2184,18 @@ def write_runner_record(root: Path, ctx: dict[str, str], stage: str, reason: str
     else:
         lines.append("- 該当なし")
 
+    if restore:
+        lines += [
+            "",
+            "## 保護対象の復元",
+            "",
+            "**次の保護対象を元の状態へ戻すまで、runner は再開しません**（`--retry-blocked` などを含む）。",
+            "runner は自動で巻き戻しません。手順は `docs/rules/project/70_feature_loop.md`"
+            "「保護対象と runner ロック」を参照してください。",
+            "",
+        ]
+        lines.extend(f"- {item}" for item in restore)
+
     lines += [
         "",
         "## 人間確認欄",
@@ -1251,7 +2209,13 @@ def write_runner_record(root: Path, ctx: dict[str, str], stage: str, reason: str
         "- **この記録は変更しません。再実行時は新しい記録が作成されます。**",
     ]
 
-    record.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    text = "\n".join(lines) + "\n"
+
+    if lock is not None:
+        lock.write_record(record, text, stage)
+    else:
+        record.write_text(text, encoding="utf-8")
+
     return record
 
 
@@ -1277,34 +2241,107 @@ def stage_setup(root: Path, config: dict[str, str], ctx: dict[str, str], stage: 
     return setup
 
 
+def run_tracked(root: Path, argv: list[str], lock: "RunnerLock | None", stage: str,
+                record: Path) -> dict:
+    """AI プロセスを1回実行し、前後の差分を返す。
+
+    - 起動前に保護対象の写しをロックへ残し、phase: ai にする
+    - 終了コードに関係なく、変更範囲と保護対象の差分を確認する（異常終了でも見逃さない）
+    - AI の終了を確認できない中断では、interrupted を返す（ロックは phase: ai のまま）
+    """
+    contents = read_protected(root)
+
+    if lock is not None:
+        lock.begin_ai(stage, record, contents)
+
+    before = snapshot(root)
+
+    try:
+        code = run_ai(root, argv)
+    except KeyboardInterrupt:
+        show("  中断されました。AI プロセスの終了を確認できないため、ロックを残して停止します。")
+        show("  AI プロセスが終了したことを確認してから、runner を再実行してください。")
+        if lock is not None:
+            lock.end_ai()
+        return {"interrupted": True}
+
+    after = snapshot(root)
+    before_manifest = manifest_of(contents)
+    after_manifest = manifest_of(read_protected(root))
+    tampered = False
+
+    if lock is not None:
+        lock.end_ai()
+        tampered = lock.tampered()
+
+        if tampered:
+            show(f"  runner ロック（{LOCK_DIR}/）が AI の実行中に変更されました。runner の記憶から書き戻します。")
+
+            if not lock.rewrite_from_memory():
+                # 別の runner が取得したロック、または所有権を確認できないロックには触れない
+                return {"interrupted": False, "lock_lost": True}
+
+    return {
+        "interrupted": False,
+        "code": code,
+        "changed": diff_snapshots(before, after),
+        "protected": changed_paths(before_manifest, after_manifest),
+        "before_manifest": before_manifest,
+        "after_manifest": after_manifest,
+        "lock_tampered": tampered,
+    }
+
+
+def lock_lost(result: dict) -> bool:
+    """AI の実行中にロックが削除され、別の runner が取得した（または所有権を確認できない）。
+
+    この runner は、別の runner の状態を上書きしないよう、何も書かずに停止する。
+    """
+    if not result.get("lock_lost"):
+        return False
+
+    show("runner ロックが AI の実行中に削除され、別の runner が取得したか、所有権を確認できません。")
+    show("  別の runner の状態を上書きしないため、記録もロックも書かずに停止します。")
+    show("  保護対象（Gate記録・制御系ファイル）の状態を、人間が確認してください。")
+    return True
+
+
 def run_worker(root: Path, config: dict[str, str], ctx: dict[str, str], stage: str,
-               mode: str, record: Path | None, setup: dict) -> tuple[bool, list[str]]:
-    """Worker を別プロセスで起動し、実行前後の差分でガードする。"""
+               mode: str, record: Path, setup: dict,
+               lock: "RunnerLock | None" = None) -> dict:
+    """Worker を別プロセスで起動し、実行前後の差分でガードする。
+
+    Worker は保護対象（Gate記録・制御系ファイル）をどれも変更できない。
+    """
     instruction = build_worker_instruction(
-        stage, mode, ctx, setup["worker_allowed"], record, root, config,
-        setup["worker_class"],
+        stage, mode, ctx, setup["worker_allowed"], record if mode == "fix" else None,
+        root, config, setup["worker_class"],
     )
     argv = build_argv(config, instruction, setup["worker_model"])
 
     show(f"Worker   {stage} mode={mode} class={setup['worker_class']}")
 
-    before = snapshot(root)
-    code = run_ai(root, argv)
-    after = snapshot(root)
+    result = run_tracked(root, argv, lock, stage, record)
 
-    if code != 0:
-        show(f"  Worker が異常終了しました（exit={code}）")
-        return False, []
+    if result["interrupted"] or result.get("lock_lost"):
+        return result
 
-    violations = check_guard(diff_snapshots(before, after), setup["worker_allowed"])
+    if result["code"] != 0:
+        show(f"  Worker が異常終了しました（exit={result['code']}）")
 
-    if violations:
-        show(f"  範囲外の変更を検出: {len(violations)}件")
-        for path in violations:
+    violations = set(check_guard(result["changed"], setup["worker_allowed"]))
+    violations.update(result["protected"])
+    result["violations"] = sorted(violations)
+
+    if result["lock_tampered"]:
+        result["violations"].append(f"{LOCK_DIR}/")
+
+    if result["violations"]:
+        show(f"  範囲外の変更を検出: {len(result['violations'])}件")
+        for path in result["violations"]:
             show(f"    - {path}")
 
-    return True, violations
-
+    return result
 
 def current_spec_hash(root: Path, config: dict[str, str], ctx: dict[str, str],
                       stage: str) -> str:
@@ -1321,40 +2358,159 @@ def current_spec_hash(root: Path, config: dict[str, str], ctx: dict[str, str],
     return file_hash(target) if target and target.exists() else ""
 
 
+def expected_hashes(root: Path, config: dict[str, str], ctx: dict[str, str],
+                    stage: str, setup: dict) -> dict[str, str]:
+    """Reviewer の起動直前に runner が計算し、Reviewer へ渡す値（V8・V10 の照合に使う）。"""
+    return {
+        "spec_hash": current_spec_hash(root, config, ctx, stage),
+        "artifacts_hash": current_artifacts_hash(root, config, ctx, stage),
+        "approval_items_hash": (
+            template_approval_hash(root, config, stage) if setup["human_gate"] else ""
+        ),
+    }
+
+
 def run_reviewer(root: Path, config: dict[str, str], ctx: dict[str, str], stage: str,
                  record: Path, seq: int, causality: dict[str, str], setup: dict,
                  violations: list[str], human_note: str,
-                 review_mode: str) -> tuple[bool, list[str]]:
-    """Reviewer を別プロセスで起動する。成果物は変更しない。"""
+                 review_mode: str, expected: dict[str, str] | None = None,
+                 lock: "RunnerLock | None" = None) -> dict:
+    """Reviewer を別プロセスで起動する。成果物は変更しない。
+
+    変更してよいのは指定された Gate記録1件（CP3 では 25_review_result.md も）だけ。
+    それ以外の保護対象の変更は、すべて範囲外として扱う。
+    """
     record.parent.mkdir(parents=True, exist_ok=True)
+    expected = expected or expected_hashes(root, config, ctx, stage, setup)
 
     instruction = build_reviewer_instruction(
         stage, ctx, record, root, seq, causality, violations, human_note,
         config, setup, review_mode,
-        current_spec_hash(root, config, ctx, stage),
-        current_artifacts_hash(root, config, ctx, stage),
+        expected["spec_hash"], expected["artifacts_hash"], expected["approval_items_hash"],
     )
     argv = build_argv(config, instruction, setup["reviewer_model"])
 
     show(f"Reviewer {stage} class={setup['reviewer_class']}")
 
-    before = snapshot(root)
-    code = run_ai(root, argv)
-    after = snapshot(root)
+    result = run_tracked(root, argv, lock, stage, record)
 
-    if code != 0:
-        show(f"  Reviewer が異常終了しました（exit={code}）")
-        return False, []
+    if result["interrupted"] or result.get("lock_lost"):
+        return result
 
-    own = check_guard(diff_snapshots(before, after), setup["reviewer_allowed"])
+    if result["code"] != 0:
+        show(f"  Reviewer が異常終了しました（exit={result['code']}）")
 
-    if own:
-        show(f"  Reviewer が範囲外を変更しました: {len(own)}件")
-        for path in own:
+    record_rel = rel(root, record)
+    own = set(check_guard(result["changed"], setup["reviewer_allowed"]))
+    own.update(path for path in result["protected"] if path != record_rel)
+    result["violations"] = sorted(own)
+
+    if result["lock_tampered"]:
+        result["violations"].append(f"{LOCK_DIR}/")
+
+    if result["violations"]:
+        show(f"  Reviewer が範囲外を変更しました: {len(result['violations'])}件")
+        for path in result["violations"]:
             show(f"    - {path}")
 
-    return True, own
+    return result
 
+
+def validate_new_record(root: Path, config: dict[str, str], ctx: dict[str, str],
+                        stage: str, record: Path, seq: int,
+                        expected: dict[str, str]) -> tuple[list[str], str]:
+    """新しい Gate記録の検証（70_feature_loop.md「新しい Gate記録の検証」V1〜V10）。
+
+    対象は runner が指定した記録1件だけ。旧形式を名乗っても検証は省略しない。
+    戻り値: (問題の一覧, blocked_reason)
+    """
+    # V0: 通常のファイルであること。シンボリックリンクを正式な Gate記録として受け入れない（F-04）
+    if is_link(record) or not record.is_file():
+        return ["V0: Gate記録が通常のファイルではありません（シンボリックリンクなど）"], "guard_violation"
+
+    text = record.read_text(encoding="utf-8")
+    front = read_front_matter(record)
+    stages = split_list(config.get("stages", ""))
+    problems: list[str] = []
+    guard: list[str] = []
+
+    # V9: 承認見出しの重複と、承認欄のチェック（AI は承認欄にチェックを入れない）
+    for key, heading in sorted(config.items()):
+        if not key.startswith("approval_heading_") or not heading:
+            continue
+
+        bodies = section_bodies(text, heading)
+
+        if len(bodies) > 1:
+            guard.append(f"承認見出し「{heading}」が {len(bodies)} 回あります")
+
+        if any(checked for body in bodies for checked, _ in approval_boxes(body)):
+            guard.append(f"承認欄「{heading}」にチェックが入っています（AI は承認欄にチェックを入れません）")
+
+    if not front:
+        return guard + ["V1: front matter を読めません"], "guard_violation" if guard else "state_error"
+
+    if front.get("schema") != RECORD_SCHEMA:
+        problems.append(f"V2: schema が {RECORD_SCHEMA} ではありません: {front.get('schema', '')!r}")
+
+    if front.get("gate") != stage:
+        problems.append(f"V3: gate が起動した stage と一致しません: {front.get('gate', '')!r}（期待: {stage}）")
+
+    if front.get("run_seq") != str(seq):
+        problems.append(f"V4: run_seq が一致しません: {front.get('run_seq', '')!r}（期待: {seq}）")
+
+    if front.get("recorded_by") != "reviewer":
+        problems.append(f"V5: recorded_by が reviewer ではありません: {front.get('recorded_by', '')!r}")
+
+    verdict = front.get("verdict", "")
+
+    if verdict not in VERDICTS:
+        problems.append(f"V6: verdict が不正です: {verdict!r}")
+
+    if verdict == "RETURN" and not is_upstream(stages, front.get("return_to", ""), stage):
+        problems.append(
+            f"V7: return_to は現在の gate より上流の stage でなければなりません: "
+            f"{front.get('return_to', '')!r}"
+            + ("（CP1 は最上流のため RETURN を使いません）" if stage == spec_stage(config) else "")
+        )
+
+    # V8: ハッシュ（Reviewer の起動直前に runner が計算した値と照合する）
+    hash_targets = []
+
+    if stage == spec_stage(config):
+        hash_targets.append(("spec_hash", current_spec_hash(root, config, ctx, stage)))
+
+    if stage_artifacts(config, stage, ctx):
+        hash_targets.append(("artifacts_hash", current_artifacts_hash(root, config, ctx, stage)))
+
+    for key, now_value in hash_targets:
+        want = expected.get(key, "")
+
+        if not want:
+            problems.append(f"V8: {key} を計算できません（対象のファイルを確認してください）")
+        elif front.get(key, "") != want:
+            problems.append(f"V8: {key} が runner の値と一致しません（欠落または不一致）")
+        elif now_value != want:
+            problems.append(f"V8: {key} の対象が、レビュー中に変更されました")
+
+    # V10: Human Gate の PASS は、テンプレートどおりの承認欄を持つ
+    if stage in split_list(config.get("human_gates", "")) and verdict == "PASS":
+        heading = config.get(f"approval_heading_{stage.lower()}", "")
+        want = expected.get("approval_items_hash", "")
+        body = section_body(text, heading) if heading else ""
+
+        if not want:
+            problems.append(f"V10: Gate記録テンプレート（{GATE_TEMPLATE}）に {stage} の承認項目がありません")
+        else:
+            if not approval_boxes(body):
+                problems.append(f"V10: 承認欄「{heading}」がありません")
+            elif approval_items_hash(body) != want:
+                problems.append(f"V10: 承認欄「{heading}」の項目がテンプレートと一致しません（欠落・追加・変更・重複）")
+
+            if front.get("approval_items_hash", "") != want:
+                problems.append("V10: approval_items_hash が runner の値と一致しません（欠落または不一致）")
+
+    return guard + problems, "guard_violation" if guard else "state_error"
 
 def describe_selection(setup: dict) -> str:
     """モデル選択の要約1行。"""
@@ -1421,7 +2577,7 @@ def show_dry_run(root: Path, config: dict[str, str], ctx: dict[str, str], stage:
 
 def execute(root: Path, config: dict[str, str], ctx: dict[str, str],
             action: Action, dry_run: bool,
-            model_class: str = "") -> Path | None:
+            model_class: str = "", lock: "RunnerLock | None" = None) -> Path | None:
     """1回分の実行。Gate記録のパスを返す。失敗時は None。"""
     stage = action.stage
     setup = stage_setup(root, config, ctx, stage, model_class)
@@ -1449,58 +2605,113 @@ def execute(root: Path, config: dict[str, str], ctx: dict[str, str],
         # retry では note が blocked_reason（表示用）なので Reviewer へ渡さない。
         human_note = action.note if action.kind == "review_note" else ""
 
+    # Reviewer が変更してよいのは、この実行で指定した Gate記録1件（{gate_record}）
+    key = stage.lower()
+    setup["reviewer_allowed"] = expand(
+        config.get(f"stage_{key}_reviewer", ""), {**ctx, "gate_record": rel(root, record)},
+    )
+    unresolved = [item for item in setup["reviewer_allowed"] if "{" in item or "}" in item]
+
+    if unresolved:
+        raise SystemExit(f"stage_{key}_reviewer に展開できない値があります: {', '.join(unresolved)}")
+
     if dry_run:
         show_dry_run(root, config, ctx, stage, action.kind, mode, setup,
                      record, causality, human_note)
         return None
 
-    violations: list[str] = []
+    def stop(reason: str, detail: str, previous: Path | None, violations: list[str],
+             result: dict) -> None:
+        """AI の実行後に停止する。保護対象が変わっていれば、復元を待つ状態にする。"""
+        restore = []
+
+        if result["protected"] or result["lock_tampered"]:
+            before, after = result["before_manifest"], result["after_manifest"]
+            restore = [
+                f"`{path}`: 実行前 {before.get(path, 'なし')[:12]} → 実行後 {after.get(path, 'なし')[:12]}"
+                for path in result["protected"]
+            ]
+            if result["lock_tampered"]:
+                restore.append(f"`{LOCK_DIR}/`: AI の実行中に変更されたため、runner が書き戻しました")
+            if lock is not None:
+                restore.append(f"実行前の写し: `{LOCK_DIR}/{lock.data['backup']}/`")
+                lock.block()
+        elif lock is not None:
+            lock.accept()
+
+        written = write_runner_record(root, ctx, stage, reason, detail, previous, violations,
+                                      setup=setup, lock=lock, restore=restore)
+        show(f"BLOCKED記録を作成しました: {rel(root, written)}")
+
+        if restore:
+            show("保護対象が変更されました。元の状態へ戻すまで、runner は再開しません。")
+            for line in restore:
+                show(f"  - {line}")
 
     if with_worker:
-        ok, violations = run_worker(
-            root, config, ctx, stage, mode,
-            record if mode == "fix" else None, setup,
-        )
+        result = run_worker(root, config, ctx, stage, mode, record, setup, lock)
 
-        if not ok:
-            write_runner_record(
-                root, ctx, stage, "state_error",
-                "Worker が異常終了しました。AI CLI の設定と実行環境を確認してください。",
-                action.record, setup=setup,
-            )
+        if result["interrupted"] or lock_lost(result):
             return None
 
-    review_mode = "manual" if action.kind == "review_only" else "auto"
+        if result["violations"]:
+            stop("guard_violation",
+                 "Worker が、許可されていないファイルを変更しました。Reviewer は起動していません。\n"
+                 "変更範囲の外にあるファイルを残すか戻すかは、人間が判断してください。"
+                 "保護対象（Gate記録・制御系ファイル）は、元の状態へ戻すまで再開できません。",
+                 action.record, result["violations"], result)
+            return None
 
-    ok, own = run_reviewer(
+        if result["code"] != 0:
+            stop("state_error",
+                 "Worker が異常終了しました。AI CLI の設定と実行環境を確認してください。",
+                 action.record, [], result)
+            return None
+
+        if lock is not None:
+            lock.accept()
+
+    review_mode = "manual" if action.kind == "review_only" else "auto"
+    expected = expected_hashes(root, config, ctx, stage, setup)
+
+    result = run_reviewer(
         root, config, ctx, stage, record, seq, causality, setup,
-        violations, human_note, review_mode,
+        [], human_note, review_mode, expected, lock,
     )
 
-    if not ok:
-        write_runner_record(
-            root, ctx, stage, "state_error",
-            "Reviewer が異常終了しました。AI CLI の設定と実行環境を確認してください。",
-            action.record, setup=setup,
-        )
+    if result["interrupted"] or lock_lost(result):
         return None
 
-    if own:
-        write_runner_record(
-            root, ctx, stage, "guard_violation",
-            "Reviewer が、許可されていないファイルを変更しました。Reviewer は Gate記録"
-            "（CP3 では 25_review_result.md も）以外を変更できません。",
-            record, own, setup=setup,
-        )
+    if result["violations"]:
+        stop("guard_violation",
+             "Reviewer が、許可されていないファイルを変更しました。Reviewer は指定された Gate記録"
+             "（CP3 では 25_review_result.md も）以外を変更できません。指定された Gate記録も受け入れません。",
+             record, result["violations"], result)
+        return None
+
+    if result["code"] != 0:
+        stop("state_error",
+             f"Reviewer が異常終了しました（exit={result['code']}）。書かれた Gate記録は受け入れません。"
+             "AI CLI の設定と実行環境を確認してください。",
+             action.record, [], result)
         return None
 
     if not record.exists():
-        write_runner_record(
-            root, ctx, stage, "state_error",
-            f"Reviewer が Gate記録を作成しませんでした: {rel(root, record)}",
-            action.record, setup=setup,
-        )
+        stop("state_error", f"Reviewer が Gate記録を作成しませんでした: {rel(root, record)}",
+             action.record, [], result)
         return None
+
+    problems, reason = validate_new_record(root, config, ctx, stage, record, seq, expected)
+
+    if problems:
+        stop(reason,
+             f"新しい Gate記録の検証に失敗したため、この記録を受け入れません: {rel(root, record)}\n\n"
+             + "\n".join(f"- {problem}" for problem in problems),
+             record, [], result)
+        return None
+
+    if lock is not None:
+        lock.accept()
 
     show(summarize(root, record))
     return record
@@ -1511,7 +2722,7 @@ def execute(root: Path, config: dict[str, str], ctx: dict[str, str],
 
 def halt(root: Path, ctx: dict[str, str], stage: str, reason: str, detail: str,
          previous: Path | None, violations: list[str] | None = None,
-         dry_run: bool = False) -> int:
+         dry_run: bool = False, lock: "RunnerLock | None" = None) -> int:
     """runner が継続を禁止する。正式な BLOCKED記録を残してから停止する。
 
     `--dry-run` は「実行せず表示する」ための入口なので、記録を作らない。
@@ -1523,10 +2734,10 @@ def halt(root: Path, ctx: dict[str, str], stage: str, reason: str, detail: str,
         show(f"（dry-run のため BLOCKED記録は作成しません: {reason}）")
         return 1
 
-    record = write_runner_record(root, ctx, stage, reason, detail, previous, violations)
+    record = write_runner_record(root, ctx, stage, reason, detail, previous, violations,
+                                 lock=lock)
     show(f"BLOCKED記録を作成しました: {rel(root, record)}")
     return 1
-
 
 def resolve_retry_action(root: Path, config: dict[str, str], feature_dir: str) -> Action:
     """BLOCKED からの明示的な再試行を組み立てる。
@@ -1559,17 +2770,168 @@ def resolve_retry_action(root: Path, config: dict[str, str], feature_dir: str) -
     return Action("retry", stage, record, front.get("blocked_reason", ""))
 
 
+def feature_gates_dir(feature: str) -> str:
+    """``<app>/<feature>`` の Gate記録フォルダ（末尾に / を付ける）。"""
+    app, _, name = feature.partition("/")
+    return f"docs/{app}/features/{name}/gates/"
+
+
+def recovery_context(root: Path, data: dict, missing: list[str]) -> tuple[dict[str, str] | None, str]:
+    """前回の異常終了を記録する feature。読み取り専用。
+
+    記録先は、ロックを残した runner の feature（現在の実行の feature ではない）。
+    feature が存在しない、またはロックの Gate記録パスと一致しない場合は、記録先を確定できない
+    （None と理由を返す）。**現在の feature へ代わりに記録しない**（F-05）。
+    """
+    feature = data.get("feature", "")
+
+    try:
+        ctx = build_context(root, feature)
+    except SystemExit as error:
+        return None, f"ロックの feature（{feature!r}）を確認できません: {error}"
+
+    gates = feature_gates_dir(feature)
+    paths = ([data["record"]] if data.get("record") else []) + list(missing)
+    stray = [path for path in paths if not path.startswith(gates)]
+
+    if stray:
+        return None, (f"ロックの feature（{feature}）と、ロック内の Gate記録のパスが一致しません: "
+                      f"{', '.join(stray)}")
+
+    return ctx, ""
+
+
+def show_restore_problems(problems: list[str], data: dict) -> None:
+    show("保護対象が、正常な状態と一致しません。元の状態へ戻すまで、runner は再開しません（記録は作りません）。")
+    for problem in problems:
+        show(f"  - {problem}")
+    if data.get("backup"):
+        show(f"  実行前の写し: {LOCK_DIR}/{data['backup']}/")
+    show("  手順: docs/rules/project/70_feature_loop.md「保護対象と runner ロック」")
+
+
+def enter_lock(root: Path, config: dict[str, str], ctx: dict[str, str]) -> "RunnerLock | None":
+    """実行系の操作の入口。ロックを取得するか、前回の状態を確認して引き継ぐ。
+
+    停止する場合は None を返す。そのとき、他の runner のロックには何も書かない。
+    """
+    status, data = read_lock(root)
+
+    if status == "none":
+        try:
+            return acquire_lock(root, ctx)
+        except LockBusy:
+            show("別の runner が実行を始めたため、停止します（何も書いていません）。")
+            return None
+
+    if status == "broken":
+        for line in describe_lock(root):
+            show(line)
+        return None
+
+    if owner_alive(data) is not False:
+        show("別の runner が実行中です（または、その終了を確認できません）。何も書かずに停止します。")
+        show(f"  runner_pid={data['runner_pid']} phase={data['phase']} feature={data['feature']}")
+        return None
+
+    if data["phase"] == "ai":
+        ai_pid = data.get("ai_pid")
+        ai_alive = process_alive(ai_pid) if isinstance(ai_pid, int) else None
+
+        if ai_alive is not False:
+            show("前回の runner が起動した AI プロセスの終了を確認できません。何も書かずに停止します。")
+            show(f"  ai_pid={ai_pid}（記録されていない場合は、起動の前後で中断された可能性があります）")
+            show("  AI の終了を確認できないうちは、復旧と判断しません。")
+            for line in describe_lock(root)[1:]:
+                show(line)
+            return None
+
+    missing = [
+        name for name, entry in data["allowed"].items()
+        if entry["status"] == "pending" and not (root / name).exists()
+    ]
+
+    # 記録を書く必要がなく、復元も終わっていない場合は、ロックに何も書かずに停止する
+    if data["phase"] != "ai" and not missing:
+        problems = lock_restore_problems(root, data)
+
+        if problems:
+            show_restore_problems(problems, data)
+            return None
+
+    # 異常終了を記録する feature を、引き継ぐ前に確定する（F-05）。
+    # 確定できなければ、どの feature にも記録せず、ロックにも書かずに停止する。
+    lock_ctx = ctx
+
+    if data["phase"] == "ai" or missing:
+        lock_ctx, reason = recovery_context(root, data, missing)
+
+        if lock_ctx is None:
+            show("前回の異常終了の記録先の feature を確定できないため、何も書かずに停止します。")
+            show(f"  {reason}")
+            for line in describe_lock(root)[1:]:
+                show(line)
+            show("  人間が対象 feature と保護対象を確認してください。解除は例外操作（ロックの削除）になります。")
+            show("  手順: docs/rules/project/70_feature_loop.md「保護対象と runner ロック」")
+            return None
+
+    lock = take_over_lock(root, data)
+
+    if lock is None:
+        show("別の runner がロックを引き継ぎ中です。何も書かずに停止します。")
+        return None
+
+    # 復元を確認していない設定（config）は、記録する stage の決定に使わない（F-01）。
+    # stage は、runner 自身がロックへ残した値を使う。
+    stage = data["stage"]
+
+    if data["phase"] == "ai":
+        problems = lock.restore_problems()
+        lock.block()
+        record = write_runner_record(
+            root, lock_ctx, stage, "state_error",
+            "前回の runner の実行が完了していません（runner または AI のプロセスが途中で終了しました）。\n"
+            "AI が行った可能性のある変更は検証されていないため、受け入れません。",
+            None, restore=problems or None, lock=lock,
+        )
+        show(f"前回の実行が完了していなかったことを記録しました: {rel(root, record)}")
+    else:
+        if missing:
+            gates = [data["allowed"][name].get("gate", "") for name in missing]
+            stage = next((gate for gate in gates if gate), stage)
+            for name in missing:
+                del lock.data["allowed"][name]
+            lock.save()
+            record = write_runner_record(
+                root, lock_ctx, stage, "state_error",
+                "前回の runner が、停止の記録を書き込む前に終了しました。\n"
+                f"書き込まれなかった記録: {', '.join(missing)}",
+                None, lock=lock,
+            )
+            show(f"書き込まれなかった停止の記録を、改めて記録しました: {rel(root, record)}")
+
+    problems = lock.restore_problems()
+
+    if problems:
+        if lock.phase == "runner":
+            lock.block()
+
+        show_restore_problems(problems, lock.data)
+        lock.finish()
+        return None
+
+    if data["phase"] != "runner":
+        show("保護対象が正常な状態に戻っていることを確認しました。ロックを解除して続行します。")
+
+    lock.reset(ctx)
+    return lock
+
+
 def cmd_run(root: Path, config: dict[str, str], ctx: dict[str, str],
             once: bool, dry_run: bool,
             review_current: str = "", retry_blocked: bool = False,
             spec_review: bool = False, rework: str = "",
             model_class: str = "") -> int:
-    feature_dir = ctx["feature_dir"]
-    stages = split_list(config.get("stages", ""))
-    max_rounds = int(config.get("max_rounds", "3"))
-    max_returns = int(config.get("max_returns_per_gate", "3"))
-    fix_rounds = 0
-
     exclusive = [
         name for name, value in (
             ("--review-current", bool(review_current)),
@@ -1587,6 +2949,51 @@ def cmd_run(root: Path, config: dict[str, str], ctx: dict[str, str],
             f"--model-class の値が不正です: {model_class!r}"
             f"（{' / '.join(MODEL_CLASSES)} のいずれか）"
         )
+
+    # --- 保護対象と runner ロック（70_feature_loop.md「保護対象と runner ロック」）
+    # dry-run は状態を変えない。ロックが残っていれば表示して停止する。
+    if dry_run:
+        lines = describe_lock(root)
+
+        if lines:
+            for line in lines:
+                show(line)
+            show("runner ロックが残っているため停止します（dry-run は状態を変更しません）。")
+            return 1
+
+        return run_session(root, config, ctx, once, dry_run, review_current, retry_blocked,
+                           spec_review, rework, model_class, None)
+
+    lock = enter_lock(root, config, ctx)
+
+    if lock is None:
+        return 1
+
+    try:
+        return run_session(root, config, ctx, once, dry_run, review_current, retry_blocked,
+                           spec_review, rework, model_class, lock)
+    finally:
+        lock.finish()
+
+
+def run_session(root: Path, config: dict[str, str], ctx: dict[str, str],
+                once: bool, dry_run: bool, review_current: str, retry_blocked: bool,
+                spec_review: bool, rework: str, model_class: str,
+                lock: "RunnerLock | None") -> int:
+    feature_dir = ctx["feature_dir"]
+    stages = split_list(config.get("stages", ""))
+    max_rounds = int(config.get("max_rounds", "3"))
+    max_returns = int(config.get("max_returns_per_gate", "3"))
+    fix_rounds = 0
+
+    # --- 最新の記録を一意に決められなければ、何もしない（feature ごとに判定する）
+    problems = record_name_problems(root, feature_dir)
+
+    if problems:
+        show("最新の Gate記録を一意に決められないため、停止します（記録は作りません）。")
+        for problem in problems:
+            show(f"  - {problem}")
+        return 1
 
     # --- 仕様レビューの単独実行：製造 runner とは独立して何度でも回せる
     if spec_review:
@@ -1614,8 +3021,19 @@ def cmd_run(root: Path, config: dict[str, str], ctx: dict[str, str],
                 f"--review-current の値が stages にありません: {review_current!r}"
             )
 
+        # 下流の stage を指定して、必要な Gate や人間の承認を飛ばさない（--spec-review は常に可）
+        problem = "" if spec_review else position_problem(
+            root, config, feature_dir, "--review-current", review_current)
+
+        if problem:
+            show(problem)
+            return 1
+
+        if report_missing_upstream(root, config, ctx, review_current):
+            return 1
+
         action = Action("review_only", review_current, latest_record(root, feature_dir))
-        record = execute(root, config, ctx, action, dry_run, model_class)
+        record = execute(root, config, ctx, action, dry_run, model_class, lock)
 
         if dry_run:
             return 0
@@ -1626,6 +3044,12 @@ def cmd_run(root: Path, config: dict[str, str], ctx: dict[str, str],
     if rework:
         if rework not in stages:
             raise SystemExit(f"--rework の値が stages にありません: {rework!r}")
+
+        problem = position_problem(root, config, feature_dir, "--rework", rework)
+
+        if problem:
+            show(problem)
+            return 1
 
     pending_retry = retry_blocked
     pending_rework = rework
@@ -1658,6 +3082,10 @@ def cmd_run(root: Path, config: dict[str, str], ctx: dict[str, str],
                     show(line)
                 return 1
 
+            # 上流の Gate を通過していない状態で、承認待ちや完了に進まない（F-01）
+            if report_missing_upstream(root, config, ctx, action.stage):
+                return 1
+
         if action.kind == "done":
             show("完了しました。")
             show(summarize(root, action.record))
@@ -1684,10 +3112,10 @@ def cmd_run(root: Path, config: dict[str, str], ctx: dict[str, str],
 
         if action.kind == "error":
             return halt(
-                root, ctx, action.stage or (stages[0] if stages else "?"),
+                root, ctx, action.stage if action.stage in stages else (stages[0] if stages else "?"),
                 "state_error",
                 f"状態遷移を解決できません: {action.note}",
-                action.record, dry_run=dry_run,
+                action.record, dry_run=dry_run, lock=lock,
             )
 
         if action.kind == "fix":
@@ -1696,7 +3124,7 @@ def cmd_run(root: Path, config: dict[str, str], ctx: dict[str, str],
                 return halt(
                     root, ctx, action.stage, "non_convergence",
                     f"収束ループが上限に達しました（max_rounds={max_rounds}）。",
-                    action.record, dry_run=dry_run,
+                    action.record, dry_run=dry_run, lock=lock,
                 )
         elif action.kind in ("run", "retry", "rework"):
             fix_rounds = 0
@@ -1706,7 +3134,7 @@ def cmd_run(root: Path, config: dict[str, str], ctx: dict[str, str],
                     root, ctx, action.stage, "non_convergence",
                     f"{action.stage} への差し戻しが上限に達しました"
                     f"（max_returns_per_gate={max_returns}）。",
-                    action.record, dry_run=dry_run,
+                    action.record, dry_run=dry_run, lock=lock,
                 )
 
         # --- Manufacturing Preflight
@@ -1721,7 +3149,7 @@ def cmd_run(root: Path, config: dict[str, str], ctx: dict[str, str],
                 return halt(
                     root, ctx, spec_stage(config), "spec_not_approved",
                     f"Manufacturing Preflight に失敗しました。\n{detail}",
-                    action.record, dry_run=dry_run,
+                    action.record, dry_run=dry_run, lock=lock,
                 )
 
         # --- 上流成果物の変更チェック
@@ -1740,7 +3168,13 @@ def cmd_run(root: Path, config: dict[str, str], ctx: dict[str, str],
                     show(line)
                 return 1
 
-        record = execute(root, config, ctx, action, dry_run, model_class)
+        # --- 上流の Gate の通過状態（F-01）
+        # 位置制限だけに頼らず、実行する stage より上流がすべて通過済みかを確認する。
+        # BLOCKED からの再試行（--retry-blocked）も対象にする。
+        if report_missing_upstream(root, config, ctx, action.stage):
+            return 1
+
+        record = execute(root, config, ctx, action, dry_run, model_class, lock)
 
         if dry_run:
             return 0

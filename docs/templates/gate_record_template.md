@@ -24,6 +24,7 @@ viewpoint_total:
 viewpoint_covered:
 spec_hash:
 artifacts_hash:
+approval_items_hash:
 review_independence: separate_context
 feature_difficulty:
 worker_model_class:
@@ -63,6 +64,13 @@ artifacts_hash:
   値は runner が計算して渡す。**自分で計算しない。渡された値をそのまま転記する。**
   次回の実行時、runner が再計算して照合し、
   「Gate 通過後に成果物が変更されたか」を判定する。
+  新しく作成・更新する記録では、欠落も不一致も認められない（runner が受け入れない）。
+
+approval_items_hash:
+  Human Gate の PASS で記入する。承認欄の項目（チェックボックスの文言）の同一性を表す。
+  値は runner がこのテンプレートの承認欄から計算して渡す。**自分で計算しない。渡された値をそのまま転記する。**
+  人間の承認時、runner は承認欄から再計算した値と照合し、項目が欠けたり変えられたりしていれば承認済みとしない。
+  承認者本人の認証ではない。値を持たない過去の記録は、従来どおりの判定になる。
 
 feature_difficulty:
   feature 全体の難易度。`easy` / `normal` / `hard` のいずれか。

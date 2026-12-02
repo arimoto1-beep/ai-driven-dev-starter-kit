@@ -2069,6 +2069,18 @@ def main() -> None:
     root = fr.repo_root()
     config = fr.read_config(root)
     ctx = fr.build_context(root, args.feature)
+
+    # runner のロックが残っている間（保護対象の復元待ちなど）は、記録を信頼できないため生成しない
+    lock_status, _ = fr.read_lock(root)
+
+    if lock_status != "none":
+        for line in fr.describe_lock(root):
+            print(line, file=sys.stderr)
+        raise SystemExit(
+            f"runner のロック（{fr.LOCK_DIR}/）が残っているため、レビュー用 HTML を生成しません。\n"
+            "保護対象を元の状態へ戻し、runner を再実行してロックを解除してから実行してください。"
+        )
+
     out_path, out_kind = resolve_output(root, config, ctx, args.output)
 
     data = collect(root, config, ctx, args)

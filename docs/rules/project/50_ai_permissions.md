@@ -106,12 +106,14 @@ AIは、次を勝手に追加しません。必要だと感じた場合は、実
 | 役割 | 更新できるもの |
 |---|---|
 | Worker（`prompts/run_stage.md`） | **Gate記録を作成・変更しない。読むだけ** |
-| Reviewer（`prompts/review_stage.md`） | 指定された Gate記録のみ。CP3 では `25_review_result.md` も |
+| Reviewer（`prompts/review_stage.md`） | runner が指定した Gate記録1件のみ。CP3 では `25_review_result.md` も |
 | 人間 | 人間確認欄への記入とチェック |
 
 - **確定済み（`verdict` が `PASS` / `RETURN` / `BLOCKED`）の Gate記録を、AIが書き換えてはいけません。**
 - Gate記録は上書きしません。新しい記録を作成します。
 - stage × role ごとの変更範囲の正本は `70_feature_loop.md` です。
+- オートモードでは、runner がこれらを機械的に確認します。AI の処理が終わった時点で新しい記録の承認欄が未チェックであること、指定された記録以外の Gate記録や制御系ファイルが変更されていないことを確認し、違反があれば停止して、元に戻すまで再開しません（`70_feature_loop.md`「新しい Gate記録の検証」「保護対象と runner ロック」）。
+- **runner が確認できるのは、承認項目の同一性とチェックの状態までです。** 誰がチェックを入れたか（承認者本人の認証）は確認できません。承認欄へ記入するのは人間だけ、という運用が前提です。
 
 ### 人間による直接修正
 

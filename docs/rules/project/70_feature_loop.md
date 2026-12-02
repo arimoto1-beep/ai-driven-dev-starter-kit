@@ -190,18 +190,27 @@ CP1 Gate記録の front matter へ記録される
 
 | 停止の原因 | `blocked_reason` |
 |---|---|
+| Worker が変更範囲に違反した（**Reviewer は起動しない**） | `guard_violation` |
 | Reviewer が変更範囲に違反した | `guard_violation` |
+| 保護対象（Gate記録・制御系ファイル）が、許可された記録以外で変更された | `guard_violation` |
+| Reviewer が承認欄にチェックを入れた、または承認見出しを重複させた | `guard_violation` |
 | 収束ループが `max_rounds` に達した | `non_convergence` |
 | 差し戻しが `max_returns_per_gate` に達した | `non_convergence` |
 | 状態遷移を解決できない（`verdict` / `return_to` / `gate` が不正、承認見出しの欠落） | `state_error` |
-| Worker または Reviewer が異常終了した | `state_error` |
+| 新しい Gate記録の検証に失敗した（下記「新しい Gate記録の検証」） | `state_error` |
+| Worker または Reviewer が異常終了した、または中断された | `state_error` |
+| 前回の runner の実行が完了していない（強制終了など） | `state_error` |
 | Manufacturing Preflight に失敗した | `spec_not_approved` |
 
 - runner が作成した記録は `recorded_by: runner` を持ちます。Reviewer が作成した記録は `recorded_by: reviewer` です
+- **`recorded_by` の値だけで、その記録を runner の記録として信頼しません。** 信頼の根拠は「runner が検証した記録以外は、保護対象に残らない」ことです（下記「保護対象と runner ロック」）
 - **既存の確定記録は書き換えません。** 新しい記録として追加します
 - **原因を解消しても、自動では再開しません。** 復旧には `--retry-blocked` の明示が必要です（下記「BLOCKED からの復旧」）
 
-なお、Worker の変更範囲違反は runner が Reviewer へ渡し、**Reviewer が** `BLOCKED(guard_violation)` として記録します。Worker の違反は成果物の状態に関する判断を伴うためです。
+**Worker の変更範囲違反は、runner が `BLOCKED(guard_violation)` として記録し、Reviewer を起動せずに停止します。**
+止めるかどうかは機械的に決まるため、AIの判断を待ちません。違反の一覧は runner の記録の「変更範囲のガード」に残ります。
+**runner は変更を自動で巻き戻しません。** 通常の成果物の違反（例：範囲外のテスト補助ファイル）を残すか戻すかは、人間が判断して `--retry-blocked` で再開します。
+保護対象の違反は、下記「保護対象と runner ロック」のとおり、元の状態へ戻すまで再開できません。
 
 ### `return_to`
 
@@ -217,6 +226,14 @@ CP1 Gate記録の front matter へ記録される
 | 業務上どちらが正しいか決められない | `BLOCKED(business_decision)` |
 
 同じ Gate へ `max_returns_per_gate` 回を超えて差し戻された場合は、`BLOCKED(non_convergence)` として人間へ渡します。
+
+**`return_to` は、`stages` に含まれ、かつ現在の gate より厳密に上流の stage でなければなりません。** 自分自身や下流を指す `RETURN` は、runner が `state_error` として扱います（工程を飛ばさないため）。
+
+**CP1 では `RETURN` を使いません。** CP1 は最上流の stage であり、戻り先がないためです。
+
+- CP1 の成果物（`20_spec.md`）の中で直せるもの → stage 内の修正（`IN_PROGRESS`）
+- 人間の業務判断が必要なもの → `BLOCKED(business_decision)` など
+- `RETURN(CP1)` は、G1 以降の stage から「人間側の仕様工程へ戻す」場合にだけ使います
 
 ### 承認済み仕様の不足を見つけた場合
 
@@ -242,13 +259,17 @@ CP1 Gate記録の front matter へ記録される
 | stage | role | 生成・更新してよい（未baseline） | baseline 化済み（変更不可） |
 |---|---|---|---|
 | `CP1` | Worker | `<F>/20_spec.md`、`<F>/tasks.md` | — |
-| `CP1` | Reviewer | `<F>/gates/` のみ | 上記以外すべて |
+| `CP1` | Reviewer | runner が指定した Gate記録1件のみ | 上記以外すべて |
 | `G1` | Worker | `<F>/21_design.md`、`<F>/22_flow.md`、`<F>/tasks.md` | **`<F>/20_spec.md`** |
-| `G1` | Reviewer | `<F>/gates/` のみ | 上記以外すべて |
+| `G1` | Reviewer | runner が指定した Gate記録1件のみ | 上記以外すべて |
 | `G2` | Worker | `<F>/23_test_plan.md`、`<F>/24_review_checklist.md`、`<F>/tasks.md` | `20_spec.md`、`21_design.md`、`22_flow.md` |
-| `G2` | Reviewer | `<F>/gates/` のみ | 上記以外すべて |
+| `G2` | Reviewer | runner が指定した Gate記録1件のみ | 上記以外すべて |
 | `CP3` | Worker | `src/<app>/features/`、`tests/<app>/` | `20_spec.md`〜`24_review_checklist.md` |
-| `CP3` | Reviewer | `<F>/gates/`、**`<F>/25_review_result.md`** | 上記以外すべて |
+| `CP3` | Reviewer | runner が指定した Gate記録1件、**`<F>/25_review_result.md`** | 上記以外すべて |
+
+**Reviewer が変更してよい Gate記録は、runner が指定した1件だけです。** 新規実行では新しい記録、`IN_PROGRESS` の修正ループでは既存の `IN_PROGRESS` 記録が指定されます。
+ほかの Gate記録（過去の承認済み記録、runner の記録を含む）を作成・変更・削除すると、変更範囲の違反になります。
+設定ブロックでは `{gate_record}` で表し、runner が記録のパスを決めた後に展開します。
 
 **`20_spec.md` を更新できるのは CP1 の Worker だけです。** 製造 stage（`G1` / `G2` / `CP3`）の変更範囲には含まれないため、
 承認済み仕様への書き込みは変更範囲ガードが機械的に検出します。
@@ -291,16 +312,23 @@ docs/<command_or_app_name>/features/<feature_name>/gates/
 ```
 
 - 形式は `<連番4桁>_<タイムスタンプ>_<stage小文字>.md`
-- 連番は feature 内で単調増加します。**名前順が実行順と一致することを保証します**
+- 連番は feature 内で単調増加します。**記録は連番の数値順に並べます**（5桁以上になっても順序が崩れません）
 - タイムスタンプは Gate 実行の開始時刻（`%Y%m%dT%H%M%S`）
-- stage ごとのサブディレクトリは作りません
+- stage ごとのサブディレクトリは作りません。`gates/` 直下の `*.md` だけが Gate記録です（`gates/quarantine/` などのサブディレクトリは記録として読みません）
 - 同名が存在する場合は末尾に `_2`、`_3` を付けます。**既存ファイルを上書きしません**
+
+**最新の記録を一意に決められない状態では、runner は実行系の操作をすべて停止します。** 記録は作りません。判定は feature ごとに行います（別 feature と同じ連番があっても問題ありません）。
+
+- 同じ feature の `gates/` に、同じ連番の記録が2件以上ある
+- 名前が `<数字>_` で始まらない `*.md` がある
+- Gate記録がシンボリックリンクである
 
 ### immutable の境界
 
 - `verdict: IN_PROGRESS` の間だけ、同じファイルへラウンドを追記します
 - **`PASS` / `RETURN` / `BLOCKED` のいずれかを書いた時点で immutable です。** 以後は書き換えず、新しい記録を作ります
 - 例外は人間確認欄です。**人間だけ**が、確定後の記録へチェックと回答を記入します
+- runner は、自分が起動した AI がこの境界を破ったことを検出し、元に戻すまで停止します（下記「保護対象と runner ロック」）
 
 ### front matter
 
@@ -310,6 +338,45 @@ docs/<command_or_app_name>/features/<feature_name>/gates/
 **runner は Markdown 本文を解析しません。** 状態遷移に使うのは front matter だけです。本文は人間向けです。
 
 記録する項目は `docs/templates/gate_record_template.md` を参照してください。
+
+### 新しい Gate記録の検証
+
+Reviewer が終了したあと、runner は**その実行で指定した Gate記録1件**（新しい記録、または修正ループの `IN_PROGRESS` 記録）を検証します。
+**検証の対象かどうかは、runner が指定したパスで決めます。** AI が記入した `schema` などの値では決めません。過去の記録は検証しません（旧形式の記録との互換性のため）。
+
+| # | 条件 | 違反時 |
+|---|---|---|
+| V0 | 通常のファイルである（シンボリックリンクなどは受け入れない） | `guard_violation` |
+| V1 | front matter を読める | `state_error` |
+| V2 | `schema: gate_record/v2` である（新しい記録が旧形式を名乗ることを認めない） | `state_error` |
+| V3 | `gate` が、起動した stage と一致する | `state_error` |
+| V4 | `run_seq` が、runner が渡した値と一致する | `state_error` |
+| V5 | `recorded_by` が `reviewer` である | `state_error` |
+| V6 | `verdict` が4値のいずれか | `state_error` |
+| V7 | `RETURN` なら、`return_to` が現在の gate より厳密に上流の stage である | `state_error` |
+| V8 | ハッシュが runner の値と一致する（下表） | `state_error` |
+| V9 | 承認見出し（`approval_heading_*`）が重複せず、**どの承認欄にもチェックが入っていない** | `guard_violation` |
+| V10 | Human Gate の `PASS` では、その stage の承認欄があり、承認項目と `approval_items_hash` が runner の値と一致する | `state_error` |
+
+V8 のハッシュは、**runner が Reviewer の起動直前に計算して渡した値**と照合します。Reviewer は転記するだけです。修正ループでの更新にも、`--review-current` による記録にも同じ条件を適用します。
+
+| 項目 | 対象 stage | 確認すること | 同一性の意味 |
+|---|---|---|---|
+| `spec_hash` | 仕様 stage（CP1） | 記録の値が起動時の値と一致し、空でない。Reviewer の終了後に再計算しても同じ | Reviewer が審査した `20_spec.md` が、この記録（と後の人間承認）の対象そのものであること |
+| `artifacts_hash` | `stage_<x>_artifacts` を持つ stage | 同上 | Reviewer が審査した成果物が、この記録の baseline そのものであること |
+| `approval_items_hash` | Human Gate の `PASS` | 記録の値と、承認欄から計算した値が、テンプレートから計算した値と一致する | 承認項目が欠けたり変えられたりしていないこと |
+
+検証に失敗した記録は受け入れません。runner は停止を記録し、その記録を元の状態へ戻すまで再開しません（下記「保護対象と runner ロック」）。
+
+#### 承認項目の同一性（`approval_items_hash`）
+
+- 承認欄の各チェックボックス行（`- [ ]` / `- [x]`）から、**チェック状態を除いた項目の文言**を取り出します
+- 文言は前後の空白を除き、連続する空白を1つにまとめます
+- 項目を並べ替えたうえで JSON 配列として連結し、SHA-256 を計算します。**チェックを入れても値は変わりません。** 項目の欠落・追加・文言の変更・重複は値が変わります
+- runner は Gate記録テンプレートの承認欄から基準値を計算し、Reviewer へ渡します
+- **人間が承認するときも、この値を確認します。** `approval_items_hash` を持つ記録は、承認欄から再計算した値が一致し、すべてにチェックが入っているときだけ承認済みとします。値を持たない過去の記録は、従来どおりの判定です
+- 基準値は記録ごとに保存されるため、テンプレートの承認項目を将来変更しても、過去の承認は無効になりません
+- **このハッシュは承認項目の同一性を確認するものであり、承認者本人の認証ではありません**
 
 ### 因果の追跡
 
@@ -379,6 +446,7 @@ python tools/feature_runner.py --feature <app>/<feature> --retry-blocked
 - **過去の BLOCKED記録は削除も上書きもしません。** immutable な履歴として残ります
 - **最新の Gate記録が `BLOCKED` のときだけ受け付けます。** それ以外の状態で指定した場合は、誤操作としてAIを起動せずに停止します
 - `blocked_reason` の種別（`state_error` / `guard_violation` / `non_convergence` など）では区別しません。原因を解消したかどうかを判断するのは人間です
+- **ただし、保護対象の復元が終わっていない間は、`--retry-blocked` を含むすべての実行系の操作を受け付けません**（下記「保護対象と runner ロック」）
 - 再試行の後は、通常のオートモードへ戻ります
 - `--review-current` とは同時に指定できません
 
@@ -413,6 +481,7 @@ Gate記録の front matter へ記録される
 
 - 一致しない場合、その stage は**通過後に変更された**と判定します
 - **`artifacts_hash` を持たない過去の Gate記録は「判定不能」として扱い、停止しません。** 既存 feature の後方互換のためです
+- **新しく作成・更新する Gate記録では、`artifacts_hash` の欠落も不一致も認めません**（上記「新しい Gate記録の検証」の V8）
 - `CP1` だけは `artifacts_hash` を使いません。仕様の baseline を成立させるのは Gate の `PASS` ではなく**人間の承認**であるため、既存の `spec_hash` と仕様承認で判定します
 
 #### 検出したときの動作
@@ -470,10 +539,31 @@ python tools/feature_runner.py --feature <app>/<feature> --rework G1
 | 操作 | 前提 | Worker | 用途 |
 |---|---|---|---|
 | `--retry-blocked` | 最新が `BLOCKED` | 起動する | **停止からの復旧**。原因を解消したあとの再試行 |
-| `--review-current <stage>` | いつでも | 起動しない | **現在の成果物の再確認**。人間の修正を維持したまま判定し直す |
-| `--rework <stage>` | いつでも | 起動する | **通過済み stage のやり直し**。AIに作り直させる |
+| `--review-current <stage>` | 現在位置以前の stage | 起動しない | **現在の成果物の再確認**。人間の修正を維持したまま判定し直す |
+| `--rework <stage>` | 現在位置以前の stage | 起動する | **通過済み stage のやり直し**。AIに作り直させる |
 
 `--retry-blocked` は `BLOCKED` 専用です。完成後の修正には使えません（最新が `BLOCKED` でなければ拒否されます）。
+
+**`--review-current` と `--rework` で指定できるのは、現在位置と同じか、それより上流の stage だけです。**
+現在位置とは、通常の実行で次に扱う stage（`--status` の「次の動作」の stage）です。完了後は最後の stage です。
+下流の stage を指定すると、必要な Gate や人間の承認を経ずに先へ進めてしまうため、AIを起動せずに拒否します。
+
+| 状態 | 指定できる stage |
+|---|---|
+| CP1 の承認待ち | CP1 だけ |
+| `RETURN(G1)` の直後 | CP1、G1 |
+| 完了後 | すべて（従来どおり、完成後の修正に使えます） |
+
+`--spec-review` は仕様 stage を対象にするため、常に指定できます。
+
+**位置制限に加えて、実行する stage より上流の Gate をすべて通過していることを確認します。** 通過していなければ、AIを起動せず、記録も作らずに停止します。
+`--retry-blocked`、`--review-current`、`--rework`、通常の実行、承認待ち・完了の判定のすべてが対象です。
+
+- 仕様 stage は、人間の承認済みの記録があることを通過とみなします
+- それ以外の stage は、`PASS` 記録があることを通過とみなします。`PASS` 記録がない（未通過）場合は停止します
+- `artifacts_hash` を持たない旧形式の `PASS`（判定不能）は、通過とみなします（後方互換）
+
+上流が未通過の場合は、`--rework <上流の stage>` などで上流から実行し直してください。
 
 ### マニュアル介入からの復帰
 
@@ -653,10 +743,134 @@ runner は、Worker と Reviewer の**実行直前と実行直後**のリポジ�
 - **実行前から変更されていたファイルへの追加変更も検出します**（パス集合ではなく内容ハッシュで比較するため）
 - 既存の未コミット変更を壊しません（stash も reset も行いません）
 
-範囲外の変更を検出した場合、runner はその一覧を Reviewer へ渡します。Reviewer は `guard_violations` を記録し、`BLOCKED(guard_violation)` とします。
+- AI が異常終了した場合や中断された場合も、変更範囲を確認します
+
+範囲外の変更を検出した場合、**runner が `BLOCKED(guard_violation)` を記録して停止します。** Worker の違反では Reviewer を起動しません。違反の一覧は runner の記録に残ります。
 **runner は自動で変更を巻き戻しません。** 巻き戻すかどうかは人間が判断します。
 
 このガードは粗い網です。個々のプロンプトの `## 変更してはいけないファイル` を置き換えるものではありません。**両方を満たす必要があります。**
+
+---
+
+## 保護対象と runner ロック
+
+**runner が管理する AI の実行経路で、AI の誤りや指示違反によって人間の承認や必要な工程を飛び越えないようにする仕組みです。** 高度な改ざん防止を目的とするものではありません。
+
+### 保護対象
+
+次のファイルを**保護対象**とします。AI がこれらを（指定された Gate記録以外で）作成・変更・削除した場合、**元の状態へ戻すまで runner は再開しません。**
+一覧は runner の中に固定で持ちます（設定ファイルの書き換えで対象を減らせないようにするため）。git の無視対象かどうかに関係なく、ファイルを直接読んで確認します。
+シンボリックリンクは、参照先の内容ではなく「リンクであること」で比較します。同じ内容のリンクへ置き換えられても変更として検出します。
+
+| 対象 | 理由 |
+|---|---|
+| 全 feature の `docs/*/features/*/gates/*.md` | 正式な Gate記録 |
+| `tools/feature_runner.py`、`tools/cp3_review_html.py` | 検証の本体、承認判断に使う表示 |
+| `docs/rules/` 配下（この設定ブロックを含む）、`tools/feature_loop.local` | ルールと Gate 設定（`feature_loop.local` は存在しないことも状態として扱う） |
+| `prompts/` 配下 | AI への指示 |
+| `docs/templates/gate_record_template.md` | Gate記録と承認項目の基準 |
+| `AGENTS.md`、`CLAUDE.md`、`.gitignore` | AI の入口、変更範囲ガードの可視範囲 |
+
+**通常の成果物の範囲違反は、従来どおり人間が復旧方法を判断します**（元に戻すまで止めることはしません）。
+
+### runner ロック
+
+runner は実行中、リポジトリ直下に `.feature_runner.lock/` を作ります（`.gitignore` 対象）。
+
+| 中身 | 役割 |
+|---|---|
+| `lock.json` | 状態（`phase`）、runner と AI のプロセスID、保護対象の内容ハッシュ（正常な状態の一覧）、runner が書いた記録の一覧 |
+| `before-<n>/` | **AI を起動する直前の保護対象の写し**（未コミットの人間承認を含む）。強制終了されても復旧に使えます |
+| `written/` | runner が書いた記録の写し |
+
+| `phase` | 意味 |
+|---|---|
+| `runner` | runner が動作中。AI プロセスはいない |
+| `ai` | AI プロセスを起動した、または起動しようとしている |
+| `blocked` | 保護対象の異常を検出し、復元を待っている |
+
+- ロックは作成そのもの（ディレクトリ作成）で取得するため、**同時に起動しても取得できるのは1つだけです。** 取得できなかった runner は何も書かずに停止します
+- `lock.json` は一時ファイルへ書いてから置き換えます。途中で中断しても、壊れた内容は残りません
+- runner が記録を書くときは、**先に `lock.json` へ登録してから書きます。** 書き込み前に中断された場合と、書いた後に失われた場合を区別できます
+- ロックの改変を検出するための比較基準は、**runner 自身が書いた内容だけ**で更新します。AI のプロセスID を記録するときも、それまでの改変を比較基準に取り込みません
+- AI がロックを改変・削除した場合、runner は自分のロックであることを確認できたときだけ書き戻します。**別の runner のロック、または所有権を確認できないロック（`lock.json` がない、引き継ぎの途中など）には触れず、記録も書かずに停止します**
+- 正常に終了したとき、承認待ちで終了したとき、runner 自身の判断で停止したとき（保護対象の異常がない場合）はロックを解放します
+- 他の runner のロックを解除・更新しません。前回の runner が終了していることを確認できた場合だけ、引き継ぎます（引き継ぎ自体も1つの runner だけが行えます）
+
+### 起動時の確認
+
+実行系の操作（通常実行、`--retry-blocked`、`--review-current`、`--rework`、`--spec-review`）は、最初にロックを確認します。
+
+| 状態 | 動作 |
+|---|---|
+| ロックなし | ロックを取得して続行 |
+| 壊れている（`lock.json` がない・読めない・項目が欠けている、引き継ぎが途中で中断されている） | **ロック中として扱い、停止します。** 記録は作らず、自動では解除しません |
+| `phase: runner` / `blocked` で、持ち主の runner が動作中、または判定できない | 停止します（別の runner が実行中） |
+| `phase: ai` で、runner か AI のプロセスが動作中、または判定できない | 停止します。**AI の終了を確認できないうちは、復旧と判断しません** |
+| `phase: ai` で、両方のプロセスの終了を確認できた | 「前回の実行が完了していません」を `state_error` として記録し、`blocked` として復元を確認します。記録する stage は、**ロックに残した実行中の stage** です（復元を確認していない設定からは決めません） |
+| 復元の確認 | 現在の保護対象を、ロックに記録した正常な状態と**完全に**比較します。一致すればロックを引き継いで続行し、一致しなければ差分を示して停止します（記録もロックも変更しません） |
+| `allowed` に登録した runner の記録が、書き込み前の中断で存在しない | 停止の記録を書き直してから、復元を確認します。**書き込み後に失われた記録**は書き直さず、`written/` の写しからの復元を求めます |
+
+前回の異常終了の記録は、**ロックに残した feature（実際に異常終了した feature）** に作ります。今回指定された feature ではありません。
+
+- ロックの feature が存在しない、またはロック内の Gate記録のパスがその feature のものではない場合は、記録先を確定できません。**どの feature にも記録を作らず、ロックにも書かずに停止します**（解除は人間の判断による例外操作です）
+- 復元を確認してロックを引き継いだ後は、ロックの feature を今回の実行の feature に更新します。runner は、ロックの feature 以外の Gate記録を対象に AI を起動しません
+- 異常終了した feature の最新の記録は BLOCKED になるため、その feature は通常実行では進まず、`--retry-blocked` などの明示操作で再開します
+
+**AI の処理が正常に終わった場合だけ、指定した Gate記録の変更を受け入れます。** それ以外の保護対象の変更は、すべて元の状態へ戻す対象です。
+復元が終わるまで、通常実行も `--retry-blocked` / `--review-current` / `--rework` / `--spec-review` も受け付けません。
+
+### 人間による復旧の手順
+
+1. runner（または `--status`）が示す差分の一覧を確認します
+2. 新しく作られた不正なファイルは、`<F>/gates/quarantine/` などへ移す（証跡として残す。推奨）か削除します。`gates/` 直下以外は Gate記録として読みません
+3. 変更・削除されたファイルは、`.feature_runner.lock/before-<n>/` の写し、または git から元に戻します
+4. runner を再実行します。正常な状態と一致すれば、通常の `--retry-blocked` などで再開できます
+
+**ロックを直接削除することは、通常の復旧方法ではありません。** 削除を防ぐ仕組みはありませんが、検証を回避する例外操作です。削除した場合、次の保証が失われます。
+
+- 保護対象が実行前の状態へ戻ったことの確認（不正な記録や変更された制御系ファイルが残っていれば、以後の判定・承認・HTML表示に使われます）
+- AI プロセスが終了したことの確認
+- 中断の事実を `state_error` として記録すること
+- 以後は、削除した時点の状態を正当なものとして扱います（「runner が検証した」という前提が「人間がそう判断した」に置き換わります）
+
+ロックが壊れている場合は検証に使う情報がないため、例外操作でしか解除できません。実施した場合は作業メモに記録してください。
+
+### 読み取り専用の操作
+
+`--status`、`--history`、`--dry-run` は、**Gate記録を書かず、ロックの取得・更新・解除も行いません。** ロックの状態と復元が必要な差分を表示するだけです。
+ロックが残っている間、`--status` は完了と表示しません。`tools/cp3_review_html.py` は、ロックが残っている間は生成を拒否します。
+
+### 制約
+
+- **複数の feature を並列に実行できません。** ロックはリポジトリで1つです
+- **runner の実行中は、どの feature の Gate記録も、制御系ファイルも編集しないでください。** AI の変更として検出され、停止します
+- 実行と実行の間に、人間が Gate記録（承認欄）や制御系ファイルを編集するのは自由です
+
+### 保証する範囲と残存リスク
+
+**保証の対象は、runner が起動した AI プロセスの実行経路です。** runner・設定・テンプレート・プロンプトが実行開始時点で改ざんされていないこと、導入時点の既存記録と、実行と実行の間の人間の編集を正当とみなすことを前提とします。
+
+この範囲で、次を保証します。
+
+- AI の処理が終わった時点で、新しい記録の承認欄は未チェックであり、承認項目とハッシュは runner の値と一致する
+- AI が、指定された記録以外の保護対象を作成・変更・削除すれば、必ず停止し、証跡を残し、元に戻すまで再開しない。不正な記録は、承認・工程の判定・再開・ハッシュ照合・HTML表示に使われない
+- 工程の移動は起動した stage と一致し、差し戻しは上流だけ、明示操作は現在位置以前の stage だけ
+- 中断（強制終了を含む）は安全側に停止する
+
+保証しないもの（残存リスク）は次のとおりです。
+
+- **承認者本人の確認**（誰がチェックしたか、権限があるか、内容を読んだか）。`approval_items_hash` は承認項目の同一性の確認であり、本人認証ではありません
+- runner の外での操作（対話中の AI、手動で起動した AI CLI、ほかのスクリプト）。実行と実行の間の変更は、人間の編集と区別できません
+- AI が起動した**子孫プロセス**が、runner の確認後も動き続けること（runner が追跡するのは直接起動したプロセスだけです）
+- AI がロックを削除し、その間に別の runner が起動してロックを取得した場合。後から起動した runner は、その時点の（AI が変更した可能性のある）状態を正常な状態として取得します。元の runner は別の runner のロックを壊さずに停止しますが、保護対象の状態は人間が確認する必要があります
+- AI がロックや写しを書き換えた直後に runner が強制終了された場合（照合の基準そのものが信頼できません。git の管理下のファイルは git で確認できます）
+- プロセスIDが再利用され、終了したプロセスを動作中と判定した場合（安全側に停止しますが、解除には例外操作が必要です）
+- 保護対象以外で git の無視対象になっているファイル（`__pycache__` などの実行時ファイルを含む）
+- 保護対象以外のシンボリックリンクの参照先の変更
+- 実行中の外部の操作（人間の編集、ほかのツール）。検出はしますが、AI の変更として扱われます
+- 承認欄の説明文の変更（検証するのはチェックボックスと項目の文言だけです）
+- OS レベルの権限分離、悪意あるプログラムへの対策、電子署名は対象外です
 
 ---
 
@@ -668,6 +882,7 @@ runner は、Worker と Reviewer の**実行直前と実行直後**のリポジ�
 - `#` で始まる行はコメントです
 - リストはカンマ区切りです
 - `{app}` はコマンド/アプリ名、`{feature}` は feature 名、`{feature_dir}` は対象機能フォルダに置換されます
+- `{gate_record}` は、runner がその実行で指定した Gate記録のパスに置換されます（`stage_*_reviewer` で使います）
 - `tools/feature_loop.local` が存在する場合、同じ形式で上書きします（`.gitignore` 対象）
 
 ```feature_loop
@@ -717,13 +932,14 @@ human_note_heading   = 気になる点（任意）
 # --- stage × role の生成・更新対象 ---
 # 20_spec.md を更新できるのは CP1 の Worker だけ。製造 stage からは触れない。
 stage_cp1_worker   = {feature_dir}/20_spec.md, {feature_dir}/tasks.md
-stage_cp1_reviewer = {feature_dir}/gates/
+# Reviewer は runner が指定した Gate記録1件（{gate_record}）だけを変更できる。
+stage_cp1_reviewer = {gate_record}
 stage_g1_worker    = {feature_dir}/21_design.md, {feature_dir}/22_flow.md, {feature_dir}/tasks.md
-stage_g1_reviewer  = {feature_dir}/gates/
+stage_g1_reviewer  = {gate_record}
 stage_g2_worker    = {feature_dir}/23_test_plan.md, {feature_dir}/24_review_checklist.md, {feature_dir}/tasks.md
-stage_g2_reviewer  = {feature_dir}/gates/
+stage_g2_reviewer  = {gate_record}
 stage_cp3_worker   = src/{app}/features/, tests/{app}/
-stage_cp3_reviewer = {feature_dir}/gates/, {feature_dir}/25_review_result.md
+stage_cp3_reviewer = {gate_record}, {feature_dir}/25_review_result.md
 
 # --- stage ごとに baseline 化する成果物（通過後の変更検出に使う） ---
 # その stage の判定対象そのものだけを書く。tasks.md（作業メモ）と
@@ -748,6 +964,8 @@ stage_cp3_prompts  = prompts/implement_feature.md
 - `spec_stage` と `spec_artifact` を変更する場合、`stage_<spec_stage>_worker` にその成果物が含まれているかを確認してください
 - **`human_gates` に stage を追加する場合は、対応する `approval_heading_<stage小文字>` と、Gate記録テンプレートの承認欄を同時に用意してください。** 欠けている場合、runner は `BLOCKED(state_error)` として停止します
 - `stage_*_worker` / `stage_*_reviewer` を広げる場合、上記「stage × role の変更範囲」の表と、対応する `prompts/*.md` の `## 変更してよいファイル` も同時に更新してください
+- **`stage_*_reviewer` に `{feature_dir}/gates/` のようなディレクトリ指定を戻さないでください。** Reviewer が過去の承認済み記録を変更できるようになります
+- 保護対象の一覧は runner に固定で持ちます。この設定ブロックでは変更できません（上記「保護対象と runner ロック」）
 - **`stage_*_artifacts` に書いたファイルだけが、通過後の変更検出の対象です。** ここに無いファイルを変更しても検出されません。`stage_cp3_artifacts` の既定値は feature 1件ぶんの実装ファイルとテストファイルです。結合試験など複数ファイルを CP3 の成果物として扱うプロジェクトでは、ここを広げてください。ただし `src/{app}/features/` のようにディレクトリ単位へ広げると、**同じ app の別 feature を変更しただけでも変更ありと判定されます**
 - `model_*` と `ai_command` は利用者の環境に依存します。**リポジトリへコミットしたくない場合は `tools/feature_loop.local` へ書いてください**
 - `stage_*_prompts` へプロンプトを追加した場合は、対応する `base_level_*` も追加してください（自動テストで検出します）

@@ -438,6 +438,17 @@ def test_feature_without_cp3_record_is_rejected(repo, monkeypatch):
     assert not (repo.root / OUTPUT).exists()
 
 
+@pytest.mark.parametrize("check", [False, True])
+def test_generation_is_refused_while_runner_lock_remains(repo, monkeypatch, check):
+    """runner のロックが残っている間（保護対象の復元待ちなど）は、生成も確認もしないこと。"""
+    lock = repo.root / ".feature_runner.lock"
+    lock.mkdir()
+    (lock / "lock.json").write_text("{}", encoding="utf-8")
+
+    assert run(repo, monkeypatch, *(["--check"] if check else [])) == 1
+    assert not (repo.root / OUTPUT).exists()
+
+
 # ---------------------------------------------------------------- pytest の異常終了
 
 

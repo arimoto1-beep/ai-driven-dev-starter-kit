@@ -98,13 +98,15 @@ stage 成果物の baseline:
 | 操作 | 前提 | Worker | 用途 |
 |---|---|---|---|
 | `--retry-blocked` | 最新が `BLOCKED` | 起動する | **停止からの復旧**。原因を解消したあとの再試行 |
-| `--review-current <stage>` | いつでも | 起動しない | **現在の成果物の再確認**。人間の修正を維持したまま判定し直す |
-| `--rework <stage>` | いつでも | 起動する | **通過済み stage のやり直し**。AIに作り直させる |
+| `--review-current <stage>` | 現在位置以前の stage | 起動しない | **現在の成果物の再確認**。人間の修正を維持したまま判定し直す |
+| `--rework <stage>` | 現在位置以前の stage | 起動する | **通過済み stage のやり直し**。AIに作り直させる |
 
 - `--retry-blocked` は `BLOCKED` 専用です。完成後の修正には使えません（最新が `BLOCKED` でなければ拒否されます）
 - `--rework` を製造 stage に使っても Manufacturing Preflight は働きます。仕様が未承認なら製造は始まりません
 - `--rework CP1` を指定しても、**CP1 の人間承認は消えません。** 仕様レビュー後、承認待ちで停止します
 - 4つの操作（`--spec-review` を含む）は同時に指定できません
+- `--review-current` / `--rework` で指定できるのは、現在位置（通常の実行で次に扱う stage）と同じか、それより上流の stage だけです。下流を指定すると、AIを起動せずに拒否します（必要な Gate や人間の承認を飛ばさないため）。完了後はすべての stage を指定できます
+- どの操作でも、実行する stage より上流の Gate を通過していなければ、AIを起動せずに停止します（`--retry-blocked` を含む）。承認待ち・完了の判定も同じです
 
 ### BLOCKED からの復旧
 
@@ -126,7 +128,18 @@ stage 成果物の baseline:
 
 人間 Gate の記録に「気になる点」を自然文で書いて再実行すると、**承認待ちより先に Reviewer が起動し**、現 stage 内修正・`RETURN`・`BLOCKED` のいずれかを根拠つきで判定します。処理済みのコメントは二重処理されません。
 
-runner 自身が処理継続を禁止した場合（Reviewer の変更範囲違反、`max_rounds` 超過、`max_returns_per_gate` 超過、状態遷移の異常）も、`recorded_by: runner` の `BLOCKED` Gate記録を新規作成します。**画面出力ではなくファイルが正式記録です。**
+runner 自身が処理継続を禁止した場合（Worker / Reviewer の変更範囲違反、新しい Gate記録の検証失敗、`max_rounds` 超過、`max_returns_per_gate` 超過、状態遷移の異常）も、`recorded_by: runner` の `BLOCKED` Gate記録を新規作成します。**画面出力ではなくファイルが正式記録です。**
+
+### 保護対象の復元と runner ロック
+
+AI が Gate記録や制御系ファイル（`tools/feature_runner.py`、`docs/rules/`、`prompts/`、Gate記録テンプレートなど）を変更した場合、runner は停止し、**元の状態へ戻すまで、`--retry-blocked` を含むすべての実行系の操作を受け付けません。** runner は自動で巻き戻しません。
+
+- 実行中はリポジトリ直下に `.feature_runner.lock/` を作ります（`.gitignore` 対象）。AI を起動する直前の保護対象の写しが `before-<n>/` にあります
+- 不正に作られたファイルは `<feature>/gates/quarantine/` などへ移すか削除し、変更されたファイルは写しか git から戻して、runner を再実行してください
+- **ロックを直接削除するのは、検証を回避する例外操作です**（失われる保証は `70_feature_loop.md` を参照）
+- 複数の feature を並列に実行できません。runner の実行中は、Gate記録と制御系ファイルを編集しないでください
+- 前回の異常終了は、別の feature を指定して起動した場合でも、**異常終了した feature** に記録されます。その feature は `--retry-blocked` で再開します
+- `--status` / `--history` / `--dry-run` は状態を変更しません
 
 **実行前に、[`docs/rules/project/70_feature_loop.md`](../docs/rules/project/70_feature_loop.md) の設定ブロックへ `model_cheap` / `model_standard` / `model_strong` と `ai_command` を記入してください。**
 リポジトリへコミットしたくない場合は、同じ形式で `tools/feature_loop.local` へ書くと上書きされます（`.gitignore` 対象）。

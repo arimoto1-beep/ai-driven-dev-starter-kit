@@ -158,6 +158,8 @@ Reviewer が、不足の種類に応じて `RETURN(CP1)`（仕様工程へ戻す
 
 **Gate記録は Reviewer が作成します。Worker は読むだけです。**
 
+変更してよいファイル以外を変更すると、runner が `BLOCKED(guard_violation)` として停止し、Reviewer は起動されません。Gate記録や制御系ファイル（`tools/feature_runner.py`、`docs/rules/`、`prompts/`、Gate記録テンプレートなど）を変更した場合は、元に戻すまで runner は再開しません。
+
 ---
 
 ## mode: create の作業手順

@@ -43,6 +43,7 @@
 - mode: `auto`（runner による通常実行）／ `manual`（マニュアル介入・仕様レビューの単独実行）
 - **spec_hash**: `仕様 stage（CP1）でのみ渡される。runner が計算した値`
 - **artifacts_hash**: `全 stage で渡される。runner が計算した、この stage の成果物の内容ハッシュ`
+- **approval_items_hash**: `Human Gate（human_gate: yes）で渡される。runner が Gate記録テンプレートの承認欄から計算した値。それ以外では空`
 - 対象機能フォルダ: `docs/<command_or_app_name>/features/<feature_name>/`
 - コマンド/アプリ名: `<command_or_app_name>`
 - 対象機能名: `<feature_name>`
@@ -57,7 +58,7 @@
 - **worker_model_class**: `runner が決めた値。Worker を起動していない実行では空`
 - **reviewer_model_class**: `runner が決めた値`
 - **model_selection**: `auto` / `manual`
-- guard_violations: `runner が検出した範囲外変更の一覧。なければ「なし」`
+- guard_violations: `runner が検出した範囲外変更の一覧。なければ「なし」`（Worker の範囲違反は runner が停止として記録するため、通常は「なし」）
 - human_note: `人間の自然文による指摘。なければ空`
 - 補足条件: `必要に応じて書く。なければ「なし」`
 
@@ -120,7 +121,9 @@ Gate記録ファイルが**既に存在し、`verdict: IN_PROGRESS` の場合**�
 - `entrypoint.py`、結合試験ファイル
 - `tasks.md`
 - `prompts/`、`AGENTS.md`、`README.md`、`docs/templates/`、`docs/rules/`、`docs/context/`
-- 他の Gate記録（過去の記録を書き換えない）
+- 他の Gate記録（過去の記録を書き換えない。新しい記録も、指定された1件以外は作らない）
+
+**変更してよいのは、指定された Gate記録1件（CP3 では `25_review_result.md` も）だけです。** それ以外を作成・変更・削除すると、runner が `BLOCKED(guard_violation)` として停止し、元に戻すまで再開しません。
 
 **レビュー中に修正が必要だと判断しても、修正しないでください。** FINDING として Gate記録へ記録します。
 
@@ -134,7 +137,7 @@ Gate記録ファイルが**既に存在し、`verdict: IN_PROGRESS` の場合**�
    - 存在し `verdict` が `PASS` / `RETURN` / `BLOCKED` → **immutable なので更新しない。** 停止して報告する
 2. `gates/` の既存記録から、直前の Gate記録の `req_total` / `req_covered` / `viewpoint_total` / `viewpoint_covered` を読む
 3. stage に応じた成果物を、**現在の内容で**読み直す
-4. `guard_violations` に範囲外変更が渡されていれば、内容を確認する
+4. `guard_violations` に範囲外変更が渡されていれば、内容を確認する（Worker の範囲違反は runner が停止として扱うため、通常は渡されません）
 5. `human_note` があれば、差し戻し分類を行う（下記「人間の自然文からの差し戻し分類」）
 6. 下記「stage ごとのレビュー観点」に沿ってレビューする
 7. FINDING を列挙する（**根拠を示せないものは記録しない**）
@@ -278,7 +281,20 @@ CP1 の PASS 判定は、要求数ではなく上記の仕様レビュー観点�
 
 - **自分で計算しないでください。** 値は runner が計算しています
 - これは「この stage の成果物が、Gate 通過後に変更されたか」を次回判定するための値です
-- 値を省略すると、次回 runner は「判定不能」として扱い、完成後の変更を検出できなくなります
+- **値を省略・変更すると、runner はこの記録を受け入れず `BLOCKED(state_error)` として停止します**
+
+#### approval_items_hash の記録
+
+**`human_gate: yes` で `PASS` とする場合は、渡された `approval_items_hash` の値を、そのまま front matter へ記録してください。**
+
+- **自分で計算しないでください。** 値は runner がテンプレートの承認欄から計算しています
+- 承認欄の項目（チェックボックスの文言）は、テンプレートと**一字一句同じ**にしてください。項目を省略・追加・言い換えると、runner は記録を受け入れません
+- `human_gate: no` の場合と、`PASS` 以外の場合は空で構いません
+
+#### 記録の検証
+
+runner は、あなたの終了後に Gate記録を検証します（`docs/rules/project/70_feature_loop.md`「新しい Gate記録の検証」）。
+`schema`・`gate`・`run_seq`・`recorded_by`・各ハッシュが渡された値と異なる場合、承認欄にチェックがある場合、承認見出しが重複している場合は、記録を受け入れず停止します。
 
 ### G1：設計・処理フロー
 
@@ -457,6 +473,7 @@ mode: auto
 recorded_by: reviewer
 spec_hash: <CP1 でのみ、渡された値をそのまま記録する。他 stage では空>
 artifacts_hash: <全 stage で、渡された値をそのまま記録する>
+approval_items_hash: <human_gate: yes で PASS のとき、渡された値をそのまま記録する。それ以外は空>
 verdict: PASS
 next_step: GO
 return_to:
@@ -510,6 +527,7 @@ human_decision_required: 2
 
 **テンプレートの見出しは、使わない節も削除しません。** 該当しない節は「今回は対象外」と記載します。
 見出し文字列は `docs/templates/gate_record_template.md` と完全に一致させてください。**runner がこの見出しで承認状態を読むため、変更すると承認判定が成立しません。**
+**承認欄の項目（チェックボックスの文言）もテンプレートと完全に一致させ、承認見出しを重複させないでください。**
 
 ### 「気になる点」の節
 
@@ -588,7 +606,8 @@ CP3 の場合、Gate記録に加えて `<対象機能フォルダ>/25_review_res
 - 指定された出力先を AI 判断で変更しないでください
 - 収束していないのに `PASS` としないでください
 - 保証範囲が減っているのに `PASS` としないでください
-- **`spec_hash` / `artifacts_hash` を自分で計算しないでください。** 渡された値をそのまま記録します
+- **`spec_hash` / `artifacts_hash` / `approval_items_hash` を自分で計算しないでください。** 渡された値をそのまま記録します
+- **CP1 では `RETURN` を使わないでください。** CP1 は最上流の stage です。stage 内で直せるものは `IN_PROGRESS`、人間の業務判断が必要なものは `BLOCKED` とします。`RETURN` の `return_to` は、現在の stage より上流でなければなりません
 - **承認済み仕様に無い判断が下流成果物に持ち込まれているのを、見逃さないでください。** 「一般的にはこう」「既存実装がこう」「この方が自然」という理由での仕様追加は、`RETURN(CP1)` の対象です
 
 ---
