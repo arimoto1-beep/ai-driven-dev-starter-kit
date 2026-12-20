@@ -27,11 +27,14 @@ Useful options:
     --top-requests N           Show top N API requests by estimated cost
     --prompt-width N           First-prompt preview width (0 = full; default 100)
     --verbose                  Show scan/dedupe/token diagnostics
+    --runner-log <runs.jsonl>  Cost and time per feature_runner launch
+                               (matches session IDs; all-time)
 
 No third-party packages are required. This script performs no network access.
 
 Pricing:
-    Embedded standard first-party Claude API token prices, checked 2026-09-03.
+    Embedded standard first-party Claude API token prices, checked 2026-09-03
+    (rows added later carry their own check date; see PRICE_RULES).
     Pricing changes over time, so update PRICE_RULES when necessary.\n    Bedrock model IDs can be recognized, but Bedrock prices are not selected\n    automatically; replace PRICE_RULES for your own Bedrock pricing profile.
 
 Important:
@@ -54,8 +57,10 @@ from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Iterable, Optional
 
-VERSION = "1.0.1"
+VERSION = "1.1.0"
 PRICING_CHECKED = "2026-09-03"
+# Rows added after PRICING_CHECKED. Same source page, checked on this date.
+PRICING_CHECKED_ADDED = "2026-12-19"
 
 
 # ---------------------------------------------------------------------------
@@ -86,6 +91,10 @@ class PriceRule:
     label: str
     pattern: re.Pattern[str]
     price: Price
+    # Optional second tier: used when the request's prompt (input + cache read
+    # + cache write tokens) is larger than long_threshold tokens.
+    long_price: Optional[Price] = None
+    long_threshold: int = 0
 
 
 def model_pattern(family: str, version: str) -> re.Pattern[str]:
@@ -123,6 +132,25 @@ def model_pattern(family: str, version: str) -> re.Pattern[str]:
 
 
 PRICE_RULES = [
+    # --- Added 2026-12-19 (PRICING_CHECKED_ADDED), same source page.
+    # The page lists model names, not model IDs. claude-haiku-5-5 and
+    # claude-sonnet-5-5 were confirmed against real Claude Code transcripts;
+    # the other IDs follow the same naming pattern and are unconfirmed.
+    PriceRule("Claude Fable 5.2", model_pattern("fable", "5-2"),
+              Price(8.00, 10.00, 16.00, 0.20, 40.00)),
+    PriceRule("Claude Mythos 5.2", model_pattern("mythos", "5-2"),
+              Price(8.00, 10.00, 16.00, 0.20, 40.00)),
+    PriceRule("Claude Opus 5.5", model_pattern("opus", "5-5"),
+              Price(4.00, 5.00, 8.00, 0.20, 20.00)),
+    PriceRule("Claude Sonnet 5.5", model_pattern("sonnet", "5-5"),
+              Price(2.00, 2.50, 4.00, 0.10, 10.00)),
+    # Haiku 5.5 has two tiers: prompts up to 100K tokens, and larger prompts.
+    PriceRule("Claude Haiku 5.5", model_pattern("haiku", "5-5"),
+              Price(0.10, 0.125, 0.20, 0.01, 0.50),
+              long_price=Price(0.50, 0.625, 1.00, 0.05, 2.50),
+              long_threshold=100_000),
+
+    # --- Checked 2026-09-03 (PRICING_CHECKED)
     PriceRule("Claude Fable 5.1", model_pattern("fable", "5-1"),
               Price(10.00, 12.50, 20.00, 0.25, 50.00)),
     PriceRule("Claude Mythos 5.1", model_pattern("mythos", "5-1"),
@@ -260,10 +288,13 @@ def timestamp_string(dt: Optional[datetime], raw: Optional[str], *, time_only: b
         return raw or "-"
 
 
-def resolve_price(model: str) -> tuple[Optional[str], Optional[Price]]:
+def resolve_price(model: str, prompt_tokens: int = 0) -> tuple[Optional[str], Optional[Price]]:
+    """Price for one request. Unknown models return (None, None): never zero."""
     model = (model or "").strip()
     for rule in PRICE_RULES:
         if rule.pattern.match(model):
+            if rule.long_price is not None and prompt_tokens > rule.long_threshold:
+                return rule.label, rule.long_price
             return rule.label, rule.price
     return None, None
 
@@ -601,7 +632,10 @@ def scan_logs(
                         usage.get("cache_creation_input_tokens")
                     )
 
-                model_label, price = resolve_price(model)
+                model_label, price = resolve_price(
+                    model,
+                    input_tokens + cache_read_tokens + cache_5m_tokens + cache_1h_tokens,
+                )
 
                 if price is None:
                     ci = ccr = cc5 = cc1 = co = total = None
@@ -965,12 +999,190 @@ def print_footer() -> None:
     print()
     print(
         "NOTE: API-equivalent estimate only. Embedded standard first-party "
-        f"Claude API pricing was checked {PRICING_CHECKED}."
+        f"Claude API pricing was checked {PRICING_CHECKED} "
+        f"(rows added later: {PRICING_CHECKED_ADDED})."
     )
     print(
         "Not included: fast mode, data-residency multipliers, server-side tool "
         "charges, cloud-provider pricing, negotiated discounts, taxes, and "
         "other non-token charges."
+    )
+
+
+# ---------------------------------------------------------------------------
+# feature_runner run log (gates/tiers/runs.jsonl)
+# ---------------------------------------------------------------------------
+
+UNAVAILABLE = "unavailable"
+
+
+def load_runner_log(path: Path) -> list[dict]:
+    """Read a feature_runner run log (one JSON object per line)."""
+    entries: list[dict] = []
+
+    with path.open("r", encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                value = json.loads(line)
+            except json.JSONDecodeError:
+                value = {"unreadable": True}
+            entries.append(value if isinstance(value, dict) else {"unreadable": True})
+
+    return entries
+
+
+def runner_log_report(entries: list[dict], rows: list[RequestUsage]) -> list[dict]:
+    """Join run-log entries with transcript requests by session ID.
+
+    A cost is reported only when every request of the session has a known
+    price. Otherwise the cost is None with a reason: it is never counted as 0.
+    Entries with role "runner" (mechanical checks) start no AI: cost is None
+    with reason "no AI".
+    """
+    by_session: dict[str, list[RequestUsage]] = defaultdict(list)
+    for r in rows:
+        by_session[r.session.lower()].append(r)
+
+    report = []
+
+    for entry in entries:
+        session = str(entry.get("session_id") or "")
+        matched = by_session.get(session.lower(), []) if session else []
+        cost: Optional[float] = None
+        reason = ""
+
+        if entry.get("unreadable"):
+            reason = "unreadable log line"
+        elif entry.get("role") == "runner":
+            reason = "no AI"
+        elif not session:
+            reason = "no session id (ai_command has no {session_id})"
+        elif not matched:
+            reason = "no transcript found for session"
+        else:
+            unknown = sorted({r.model for r in matched if r.total_cost is None})
+            if unknown:
+                reason = "unknown price: " + ", ".join(unknown)
+            else:
+                cost = sum(r.total_cost or 0.0 for r in matched)
+
+        report.append({
+            "entry": entry,
+            "requests": len(matched),
+            "models": sorted({r.model for r in matched}),
+            "input": sum(r.input_tokens for r in matched),
+            "cache_read": sum(r.cache_read_tokens for r in matched),
+            "cache_write": sum(r.cache_5m_tokens + r.cache_1h_tokens for r in matched),
+            "output": sum(r.output_tokens for r in matched),
+            "cost": cost,
+            "reason": reason,
+        })
+
+    return report
+
+
+def runner_log_totals(report: list[dict], key: str) -> list[dict]:
+    """Totals per value of entry[key] (for example "purpose" or "role")."""
+    groups: dict[str, dict] = {}
+
+    for item in report:
+        name = str(item["entry"].get(key, "") or "?")
+        group = groups.setdefault(name, {
+            "name": name, "runs": 0, "duration_s": 0.0, "duration_missing": 0,
+            "cost": 0.0, "cost_runs": 0, "unavailable": 0,
+        })
+        group["runs"] += 1
+
+        duration = item["entry"].get("duration_s")
+        if isinstance(duration, (int, float)):
+            group["duration_s"] += duration
+        else:
+            group["duration_missing"] += 1
+
+        if item["cost"] is not None:
+            group["cost"] += item["cost"]
+            group["cost_runs"] += 1
+        elif item["reason"] != "no AI":
+            group["unavailable"] += 1
+
+    return list(groups.values())
+
+
+def cost_cell(cost: Optional[float], unavailable: int, cost_runs: int) -> str:
+    """Never show an unavailable cost as $0."""
+    if unavailable and not cost_runs:
+        return UNAVAILABLE
+    if unavailable:
+        return f"{money(cost)} + {unavailable} {UNAVAILABLE}"
+    if not cost_runs:
+        return "-"
+    return money(cost)
+
+
+def print_runner_log(report: list[dict]) -> None:
+    print("Runner log: cost and time per launch")
+    print("=" * 100)
+    print(
+        f"{'#':>3} {'Stage':<5} {'Try':>4} {'Rnd':>3} {'Purpose':<12} {'Class':<9} "
+        f"{'Time(s)':>8} {'Req':>4} {'In':>8} {'CacheR':>9} {'CacheW':>8} {'Out':>7}  Cost / model"
+    )
+    print("-" * 100)
+
+    for item in report:
+        e = item["entry"]
+        duration = e.get("duration_s")
+        time_text = f"{duration:.1f}" if isinstance(duration, (int, float)) else str(e.get("status", "?"))
+
+        if item["cost"] is not None:
+            cost_text = money(item["cost"])
+        elif item["reason"] == "no AI":
+            cost_text = "-"
+        else:
+            cost_text = f"{UNAVAILABLE} ({item['reason']})"
+
+        models = ", ".join(item["models"]) or str(e.get("model_configured", "") or "")
+        print(
+            f"{str(e.get('n', '?')):>3} {str(e.get('stage', '?')):<5} {str(e.get('attempt', '?')):>4} "
+            f"{str(e.get('full_round', '?')):>3} {str(e.get('purpose', '?')):<12} "
+            f"{str(e.get('model_class', '') or '-'):<9} {time_text:>8} {item['requests']:>4} "
+            f"{item['input']:>8,} {item['cache_read']:>9,} {item['cache_write']:>8,} "
+            f"{item['output']:>7,}  {cost_text}  {models}"
+        )
+
+    for title, key in (("By purpose", "purpose"), ("By role", "role")):
+        print()
+        print(title)
+        print("-" * 60)
+        for group in runner_log_totals(report, key):
+            missing = f" (+{group['duration_missing']} unfinished)" if group["duration_missing"] else ""
+            print(
+                f"{group['name']:<14} runs {group['runs']:>3}  time {group['duration_s']:>8.1f}s{missing}  "
+                f"cost {cost_cell(group['cost'], group['unavailable'], group['cost_runs'])}"
+            )
+
+    total = {"cost": 0.0, "cost_runs": 0, "unavailable": 0, "duration": 0.0}
+    for group in runner_log_totals(report, "role"):
+        total["cost"] += group["cost"]
+        total["cost_runs"] += group["cost_runs"]
+        total["unavailable"] += group["unavailable"]
+        total["duration"] += group["duration_s"]
+
+    print()
+    print(f"Total time (finished runs): {total['duration']:.1f}s")
+    print(f"Total cost                : {cost_cell(total['cost'], total['unavailable'], total['cost_runs'])}")
+
+    if total["unavailable"]:
+        print(
+            f"WARNING: {total['unavailable']} run(s) have no cost. "
+            "They are NOT included in the total and are not zero."
+        )
+
+    print(
+        "NOTE: token counts come from the local session transcript. They can "
+        "differ from the usage the CLI prints for the same run (known limitation)."
     )
 
 
@@ -1067,6 +1279,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Show scan, dedupe, and token diagnostics.",
     )
     parser.add_argument(
+        "--runner-log",
+        metavar="RUNS_JSONL",
+        help=(
+            "Report cost and time per feature_runner launch, from a run log "
+            "(<feature>/gates/tiers/runs.jsonl). Sessions are matched by ID over "
+            "all available history; period options are ignored."
+        ),
+    )
+    parser.add_argument(
         "--version",
         action="version",
         version=f"%(prog)s {VERSION}",
@@ -1099,12 +1320,24 @@ def main() -> int:
         return 2
 
     rows, session_meta, stats = scan_logs(targets)
+
+    if args.runner_log:
+        try:
+            entries = load_runner_log(Path(args.runner_log))
+        except OSError as exc:
+            print(f"ERROR: cannot read runner log: {exc}", file=sys.stderr)
+            return 2
+
+        print_runner_log(runner_log_report(entries, rows))
+        print_footer()
+        return 0
+
     rows = apply_period_filter(rows, args)
     rows = apply_session_filter(rows, args.session)
 
     if args.verbose:
         print(f"Target             : {target_description}")
-        print(f"Pricing checked    : {PRICING_CHECKED}")
+        print(f"Pricing checked    : {PRICING_CHECKED} (added rows: {PRICING_CHECKED_ADDED})")
         print()
 
     print_overview(rows, stats, args)

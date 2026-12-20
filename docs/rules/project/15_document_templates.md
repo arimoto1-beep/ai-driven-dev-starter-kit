@@ -40,6 +40,7 @@
 | `24_review_checklist.md` | `docs/templates/24_review_checklist_template.md` | `prompts/create_review_checklist.md` |
 | `25_review_result.md` | `docs/templates/25_review_result_template.md` | `prompts/review_feature.md`（オートモード CP3 では `prompts/review_stage.md`） |
 | `gates/<連番>_<日時>_<stage>.md` | `docs/templates/gate_record_template.md` | `prompts/review_stage.md` |
+| `gates/tiers/draft/<名前>.md`（多段階レビューの事前レビューの下書き） | `docs/templates/review_tier_draft_template.md` | `prompts/prereview_stage.md` |
 | `12_command_review_result.md` | `docs/templates/12_command_review_result_template.md` | `prompts/review_command.md` |
 | `bugs/<bug_id>/10_bug_report.md` | `docs/templates/10_bug_report_template.md` | `prompts/create_bug_report.md` |
 | `bugs/<bug_id>/20_bug_investigation.md` | `docs/templates/20_bug_investigation_template.md` | `prompts/investigate_bug.md` |

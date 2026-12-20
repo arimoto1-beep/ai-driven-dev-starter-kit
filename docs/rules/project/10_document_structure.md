@@ -50,6 +50,7 @@
 | feature 単体レビュー観点・実装着手承認欄 | `.../features/<feature_name>/24_review_checklist.md` |
 | feature 単体レビュー結果 | 同上 `/25_review_result.md` |
 | **Gate記録（オートモード）** | 同上 `/gates/<連番4桁>_<タイムスタンプ>_<stage小文字>.md` |
+| 多段階レビューの段階記録・実行ログ（オートモード。設定した場合だけ） | 同上 `/gates/tiers/`（Gate記録ではない。runner が書く） |
 | command/app 全体レビュー結果 | `docs/<command_or_app_name>/12_command_review_result.md` |
 | バグ報告書 | `docs/<command_or_app_name>/bugs/<bug_id>/10_bug_report.md` |
 | バグ調査書 | 同上 `/20_bug_investigation.md` |

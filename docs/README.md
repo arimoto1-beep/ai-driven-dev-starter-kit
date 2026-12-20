@@ -38,6 +38,7 @@ feature 新規開発の進め方は2つあります。**どちらも現役の選
 |---|---|
 | チュートリアルを選ぶ | [`tutorials/README.md`](tutorials/README.md) |
 | 補助コンテキスト・作業メモを確認する | [`context/README.md`](context/README.md) |
+| スターターキット本体の既知の問題を確認する | [`../KNOWN_ISSUES.md`](../KNOWN_ISSUES.md)（一覧）、[`kit_issues/README.md`](kit_issues/README.md)（個別のバグ票と、分岐した環境での修正のしかた） |
 | 共通化提案を確認する | [`common/README.md`](common/README.md) |
 | prompt 設計の背景を確認する | [`prompt_design_notes.md`](prompt_design_notes.md) |
 

@@ -94,6 +94,7 @@ CP1 を通過したあと、AIは承認済み仕様を超えて仕様判断を�
 | `tools/feature_runner.py` | Worker と Reviewer を別プロセスとして分離して起動し、Gate記録の front matter で状態遷移する。Reviewer だけを動かす実行もある（`--spec-review` / `--review-current`） |
 | `prompts/run_stage.md` | Worker。成果物の作成と、FINDING の修正 |
 | `prompts/review_stage.md` | Reviewer。レビュー、収束判定、Gate記録の作成 |
+| `prompts/prereview_stage.md` | 事前レビュー（多段階レビューを設定した場合だけ）。本格レビューの前に、明らかな不備を見つける。Gate は判定しない |
 
 - **オートモードは、マニュアルモードを廃止するものではありません。** 上記「feature 新規開発の2つの進め方」のとおり、どちらも選べます
 - Worker は手順を自分で定義せず、**上表の個別プロンプトへ委譲します。** 成果物の作り方の正本は個別プロンプトのままです

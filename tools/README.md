@@ -11,6 +11,8 @@
 | [`quality_run.py`](quality_run.py) | 指定した検証コマンドを実行し、その開始と結果を記録する | task ID、実行するコマンド | [`quality/events/`](../quality/events/) 配下の JSON Lines ファイル |
 | [`quality_report.py`](quality_report.py) | 検証記録とレビュー結果を集約する | `quality/events/` と `docs/` 配下のレビュー結果 | [`quality/report.md`](../quality/report.md) |
 | [`feature_runner.py`](feature_runner.py) | feature オートモードの runner。Worker と Reviewer を別プロセスとして分離して起動し、Gate記録で状態遷移する | `docs/rules/project/70_feature_loop.md` の設定ブロック、対象 feature の `gates/` | 対象 feature の `gates/` 配下の Gate記録 |
+| [`review_tiers.py`](review_tiers.py) | 多段階レビューの前段（機械チェック・事前レビュー）。`feature_runner.py` から呼ばれる部品で、単独では実行しない | 設定ブロックの `review_tiers_*`、対象 feature の成果物 | 対象 feature の `gates/tiers/` 配下の段階記録と実行ログ |
+| [`claude_cost.py`](claude_cost.py) | Claude Code のセッション記録から、API 換算の費用を見積もる。`--runner-log` で、runner の起動ごとの費用と時間を集計する | `~/.claude/projects/` 配下のセッション記録、`gates/tiers/runs.jsonl` | 画面 |
 
 生成物の見方と各ファイルの位置づけは、[`quality/README.md`](../quality/README.md) を参照してください。ツールの引数や読み取り処理の詳細は各スクリプト自身にあります。
 
@@ -222,6 +224,80 @@ Git for Windows がある環境でも PowerShell tool を利用できる場合�
 利用環境は `claude doctor` などで確認してください。
 
 権限モードと許可ルールの書式の正本は、Claude Code の公式ドキュメントです。
+
+### 多段階レビュー（CP1・CP3）
+
+**既定では無効です。** 設定すると、CP1 と CP3 の本格レビュー（Reviewer）の前に、機械チェックと、低コストAIによる事前レビューを実行します。本格レビューと人間承認は省略されません。
+定義の正本は [`docs/rules/project/70_feature_loop.md`](../docs/rules/project/70_feature_loop.md) の「多段階レビュー」です。
+
+#### 有効にする
+
+`tools/feature_loop.local`（または設定ブロック）に書きます。
+
+```text
+review_tiers_cp1 = mech, pre, full
+review_tiers_cp3 = mech, pre, full
+```
+
+事前レビューは `model_cheap` のモデルで実行します（`review_pre_class_*` で変更できます）。
+費用を集計したい場合は、`ai_command` に `{session_id}` を追加します。Claude Code の例：
+
+```text
+ai_command = claude,-p,{instruction},--model,{model},--session-id,{session_id},--permission-mode,acceptEdits,--allowedTools,Bash(python -m pytest *)
+```
+
+#### 動き
+
+```text
+Worker（成果物を作成）
+   ↓
+機械チェック ──不合格──→ Worker が修正 ─┐
+   ↓ 合格            ←───────────────┘（max_pre_rounds 回まで）
+事前レビュー ──この stage で直せる指摘──→ Worker が修正 ─→ 機械チェックへ戻る
+   ↓ 残った指摘は、止めずに申し送る
+本格レビュー（Reviewer）→ Gate記録（正式な判定は、ここだけ）
+```
+
+- **多段階にするのはレビューで、Gate は増えません。** 人間が見るのは、従来どおり `gates/` 直下の最新の Gate記録です。承認・停止・再開の方法も変わりません
+- **事前レビューは合否を判定せず、Gate を止めません。** 未対応のまま残った指摘（人間の判断が必要そうなもの、上流の成果物に関わるもの、修正の上限までに直らなかったもの）は、runner が未検証の情報として本格レビューへ申し送ります
+- 本格レビューは、申し送りの有無に関係なく全観点を確認し、申し送られた指摘を1件ずつ、自分で根拠を確認して採否を決めます。採否と根拠は、Gate記録の「事前レビューからの申し送り」に残ります。**承認のときに確認してください**
+- 同じ試行の修正ループでは、未対応だった指摘を、理由を書かずに記録から消せません。事前レビューは前回の未対応の指摘を同じ ID で書き直し、本格レビューは前の回の申し送りの記載と、採用した FINDING を残します。満たさない下書き・Gate記録を、runner は受け入れません（`70_feature_loop.md`「同じ試行の中で、未対応の指摘を消さない」）
+- 採用された指摘は、通常の FINDING として従来どおり処理されます（Worker の修正、`RETURN` による自動の差し戻し、`BLOCKED(business_decision)` による人間判断）
+- CP3 の機械チェックでは、**runner が feature 単体の試験（pytest）を実行**します。結合試験やシステム全体の保証ではありません
+- 機械チェックの実行中も、AI の実行中と同じく、変更範囲と保護対象を確認します。**テストコードがリポジトリのファイルを変更すると、`BLOCKED(guard_violation)` で停止し、レビューは起動しません。** テストの出力は、リポジトリの外（pytest の `tmp_path` など）へ書いてください
+- 記録は `<対象機能フォルダ>/gates/tiers/` に残ります。`--history` で、試行ごとの段階記録を表示します
+- 事前レビューの結果は、指摘も未確認の観点もない場合だけ、対象・上流資料・ルール・プロンプト・モデル設定が変わらない間、再利用します。機械チェックと本格レビューは毎回実行します
+
+#### 前段で止まったとき
+
+前段で止まるのは、**客観的に続行できない場合だけ**です（機械チェックの不合格・判定不能、変更範囲の違反、事前レビューの下書きを受理できない、AI の異常終了）。事前レビューに指摘が残っていても止まりません。
+
+停止の理由と次の操作は、`gates/` 直下の最新の Gate記録に書かれます。再開は、従来の操作です。
+
+```bash
+# 原因を解消した／Worker に作り直させる
+python tools/feature_runner.py --feature <command_or_app_name>/<feature_name> --retry-blocked
+
+# 人間が成果物を直した（Worker を起動せず、前段からやり直す）
+python tools/feature_runner.py --feature <command_or_app_name>/<feature_name> --review-current CP1
+```
+
+- 機械チェックが、前段の修正の上限（`max_pre_rounds`）まで直しても合格しない場合は `BLOCKED(non_convergence)`、それ以外は `BLOCKED(state_error)` または `BLOCKED(guard_violation)` です
+- 事前レビューのために人間が記入するファイルや、専用のコマンドはありません
+
+#### 費用と時間を見る
+
+```bash
+python tools/claude_cost.py --runner-log docs/<command_or_app_name>/features/<feature_name>/gates/tiers/runs.jsonl
+```
+
+起動ごと（Worker の作成、前段の指摘の修正、本格レビューの指摘の修正、事前レビュー、本格レビュー）の所要時間と、API 換算の費用を表示します。
+
+- **費用は見積もりです。請求額ではありません**
+- 単価が不明なモデル、セッション記録が見つからない起動、`{session_id}` を設定していない起動は **`unavailable`（取得不能）** と表示し、合計に含めません。ゼロとしては数えません
+- 料金表（`PRICE_RULES`）は、確認した日付とともに `claude_cost.py` に書かれています。料金は変わるため、必要に応じて更新してください
+- **既知の制約**：トークン数はセッション記録から読みます。同じ実行について Claude Code CLI が出力する使用量（`--output-format json` の `modelUsage`）とは、数値が一致しないことがあります
+- 従来方式と比較したい場合は、従来方式の側で `run_log = on` を設定すると、同じ形式の実行ログが残ります
 
 ### モデル選択
 

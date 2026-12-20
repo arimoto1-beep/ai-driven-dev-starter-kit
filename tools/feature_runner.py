@@ -23,6 +23,11 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
+# スクリプトとして実行された場合も、`import feature_runner` が同じモジュールを返すようにする。
+# tools/review_tiers.py などが、実行中の runner と同じ状態（ロックなど）を参照するため。
+if __name__ == "__main__":
+    sys.modules.setdefault("feature_runner", sys.modules[__name__])
+
 CONFIG_DOC = "docs/rules/project/70_feature_loop.md"
 CONFIG_FENCE = "feature_loop"
 LOCAL_OVERRIDE = "tools/feature_loop.local"
@@ -39,11 +44,19 @@ PLACEHOLDER_RE = re.compile(r"^<.*>$")
 # 保護対象（70_feature_loop.md「保護対象と runner ロック」）。
 # 設定ファイルの書き換えで対象を減らせないよう、設定ではなくここに固定で持つ。
 PROTECTED_GATE_RECORDS = "docs/*/features/*/gates/*.md"
+# 多段階レビューの段階記録と実行ログ（runner だけが書く）。
+# 事前レビューAIの下書き（gates/tiers/draft/）は含めない。
+PROTECTED_TIER_RECORDS = (
+    "docs/*/features/*/gates/tiers/*.md",
+    "docs/*/features/*/gates/tiers/runs.jsonl",
+)
 PROTECTED_DIRS = ("docs/rules/", "prompts/")
 PROTECTED_FILES = (
-    "tools/feature_runner.py", "tools/cp3_review_html.py", LOCAL_OVERRIDE, GATE_TEMPLATE,
+    "tools/feature_runner.py", "tools/cp3_review_html.py", "tools/review_tiers.py",
+    LOCAL_OVERRIDE, GATE_TEMPLATE, "docs/templates/review_tier_draft_template.md",
     "AGENTS.md", "CLAUDE.md", ".gitignore",
 )
+
 
 LOCK_DIR = ".feature_runner.lock"
 LOCK_VERSION = 1
@@ -460,6 +473,9 @@ def check_guard(changed: list[str], allowed: list[str]) -> list[str]:
 def protected_paths(root: Path) -> list[str]:
     """保護対象の一覧。git の無視対象かどうかに関係なく、ファイルを直接探す。"""
     names = {p.relative_to(root).as_posix() for p in root.glob(PROTECTED_GATE_RECORDS)}
+
+    for pattern in PROTECTED_TIER_RECORDS:
+        names.update(p.relative_to(root).as_posix() for p in root.glob(pattern))
 
     for directory in PROTECTED_DIRS:
         base = root / directory
@@ -1683,6 +1699,26 @@ def actual_model(config: dict[str, str], model_class: str) -> str:
     return "" if is_placeholder(value) else value
 
 
+def tiers_module():
+    """多段階レビューの部品（tools/review_tiers.py）。使う設定があるときだけ読み込む。"""
+    import review_tiers
+
+    return review_tiers
+
+
+def stage_tiers(config: dict[str, str], stage: str) -> list[str]:
+    """その stage の多段階レビューの段階。未設定なら空（従来方式。部品も読み込まない）。"""
+    if not config.get(f"review_tiers_{stage.lower()}", ""):
+        return []
+
+    return tiers_module().tiers_for(config, stage)
+
+
+def run_log_on(config: dict[str, str]) -> bool:
+    """実行ログ（gates/tiers/runs.jsonl）を、多段階でない stage でも書く設定か。"""
+    return config.get("run_log", "").lower() == "on"
+
+
 def select_model_classes(root: Path, config: dict[str, str], ctx: dict[str, str],
                          stage: str, model_class: str) -> dict:
     """Worker と Reviewer のモデルクラスを決める。
@@ -1729,7 +1765,12 @@ def select_model_classes(root: Path, config: dict[str, str], ctx: dict[str, str]
 def build_worker_instruction(stage: str, mode: str, ctx: dict[str, str],
                              allowed: list[str], record: Path | None,
                              root: Path, config: dict[str, str],
-                             model_class: str) -> str:
+                             model_class: str, findings: Path | None = None) -> str:
+    """Worker への指示文。
+
+    ``findings`` は、多段階レビューの前段（機械チェック・事前レビュー）の段階記録。
+    指定された場合は、Gate記録ではなく、この記録の指摘を修正させる。
+    """
     prompts = config.get(f"stage_{stage.lower()}_prompts", "")
 
     lines = [
@@ -1747,7 +1788,9 @@ def build_worker_instruction(stage: str, mode: str, ctx: dict[str, str],
         f"使用モデル区分: {model_class}",
     ]
 
-    if record is not None:
+    if findings is not None:
+        lines.append(f"指摘記録ファイル: {rel(root, findings)}")
+    elif record is not None:
         lines.append(f"Gate記録ファイル: {rel(root, record)}")
 
     lines.append("補足条件: なし")
@@ -1761,7 +1804,9 @@ def build_reviewer_instruction(stage: str, ctx: dict[str, str], record: Path,
                                config: dict[str, str], setup: dict, mode: str,
                                spec_hash: str = "",
                                artifacts_hash: str = "",
-                               approval_items_hash: str = "") -> str:
+                               approval_items_hash: str = "",
+                               extra_lines: list[str] | None = None) -> str:
+    """Reviewer への指示文。``extra_lines`` は多段階レビューの stage でだけ渡す行。"""
     lines = [
         f"{REVIEWER_PROMPT} を参照してください。",
         "",
@@ -1786,14 +1831,20 @@ def build_reviewer_instruction(stage: str, ctx: dict[str, str], record: Path,
         f"model_selection: {setup['model_selection']}",
         f"guard_violations: {', '.join(violations) if violations else 'なし'}",
         f"human_note: {human_note}",
+        *(extra_lines or []),
         "補足条件: なし",
     ]
 
     return "\n".join(lines)
 
 
-def build_argv(config: dict[str, str], instruction: str, model: str) -> list[str]:
-    """カンマ区切りの argv テンプレートを展開する。shell を経由しない。"""
+def build_argv(config: dict[str, str], instruction: str, model: str,
+               session_id: str = "") -> list[str]:
+    """カンマ区切りの argv テンプレートを展開する。shell を経由しない。
+
+    `{session_id}` は、起動ごとの識別子（UUID）に置き換える。AI CLI のセッション記録と
+    実行ログを突き合わせて、費用を集計するために使う。テンプレートに無ければ何もしない。
+    """
     template = config.get("ai_command", "")
 
     if is_placeholder(template):
@@ -1806,6 +1857,10 @@ def build_argv(config: dict[str, str], instruction: str, model: str) -> list[str
         item = item.strip()
         if not item:
             continue
+        if "{session_id}" in item:
+            session_id = session_id or str(uuid.uuid4())
+            item = item.replace("{session_id}", session_id)
+
         argv.append(item.replace("{instruction}", instruction).replace("{model}", model))
 
     return argv
@@ -1948,6 +2003,16 @@ def cmd_status(root: Path, config: dict[str, str], ctx: dict[str, str]) -> int:
     show(f"モデル選択: auto（feature_difficulty="
          f"{feature_difficulty(root, config, ctx)}）")
 
+    if any(config.get(f"review_tiers_{stage.lower()}", "")
+           for stage in split_list(config.get("stages", ""))):
+        tier_lines = tiers_module().describe_tiers(config)
+
+        if tier_lines:
+            show()
+            show("多段階レビュー:")
+            for line in tier_lines:
+                show(line)
+
     stale = stale_stages(root, config, ctx)
 
     show()
@@ -1976,6 +2041,8 @@ def cmd_status(root: Path, config: dict[str, str], ctx: dict[str, str]) -> int:
         show()
         show("BLOCKED は自動では再開しません。"
              "原因を解消したうえで --retry-blocked を明示してください。")
+        for line in tier_stop_note(action):
+            show(line)
 
     if action.kind == "await_human" and action.stage == spec_stage(config):
         show()
@@ -2030,6 +2097,14 @@ def cmd_history(root: Path, ctx: dict[str, str]) -> int:
             show(f"          ← {supersedes} を置き換え")
 
         show(f"          {path.name}")
+
+        if (path.parent / "tiers").is_dir():
+            try:
+                attempt = int(str(seq))
+            except ValueError:
+                continue
+            for tier_line in tiers_module().describe_attempt(root, ctx, attempt):
+                show(tier_line)
 
     return 0
 
@@ -2102,7 +2177,8 @@ def write_runner_record(root: Path, ctx: dict[str, str], stage: str, reason: str
                         violations: list[str] | None = None,
                         setup: dict | None = None,
                         lock: "RunnerLock | None" = None,
-                        restore: list[str] | None = None) -> Path:
+                        restore: list[str] | None = None,
+                        extra: dict | None = None) -> Path:
     """runner 自身が処理継続を禁止した場合の BLOCKED記録を新規作成する。
 
     画面ではなくファイルが正式記録であるため、runner が止めた場合も記録を残す。
@@ -2110,6 +2186,7 @@ def write_runner_record(root: Path, ctx: dict[str, str], stage: str, reason: str
 
     ``lock`` がある場合は、ロックへ登録してから書く（中断の区別のため）。
     ``restore`` は、元の状態へ戻すまで再開できない保護対象の差分（証跡）。
+    ``extra`` は、front matter に追加する項目（多段階レビューの前段での停止の内訳など）。
     """
     record = new_record_path(root, ctx["feature_dir"], stage)
     record.parent.mkdir(parents=True, exist_ok=True)
@@ -2150,6 +2227,7 @@ def write_runner_record(root: Path, ctx: dict[str, str], stage: str, reason: str
         "artifacts": "",
         "human_decision_required": 1,
     }
+    front.update(extra or {})
 
     lines = ["---"]
     lines.extend(f"{key}: {value}" for key, value in front.items())
@@ -2242,12 +2320,16 @@ def stage_setup(root: Path, config: dict[str, str], ctx: dict[str, str], stage: 
 
 
 def run_tracked(root: Path, argv: list[str], lock: "RunnerLock | None", stage: str,
-                record: Path) -> dict:
+                record: Path, call=None) -> dict:
     """AI プロセスを1回実行し、前後の差分を返す。
 
     - 起動前に保護対象の写しをロックへ残し、phase: ai にする
     - 終了コードに関係なく、変更範囲と保護対象の差分を確認する（異常終了でも見逃さない）
     - AI の終了を確認できない中断では、interrupted を返す（ロックは phase: ai のまま）
+
+    ``call`` を渡した場合は、AI CLI の代わりにその関数を実行する（終了コードを返す関数）。
+    runner 自身が、AI の作った成果物（feature のテストコード）を実行する場合に使う。
+    AI の実行と同じ追跡・保護を適用するため、別の仕組みを作らずにここを通す。
     """
     contents = read_protected(root)
 
@@ -2257,10 +2339,11 @@ def run_tracked(root: Path, argv: list[str], lock: "RunnerLock | None", stage: s
     before = snapshot(root)
 
     try:
-        code = run_ai(root, argv)
+        code = run_ai(root, argv) if call is None else call()
     except KeyboardInterrupt:
-        show("  中断されました。AI プロセスの終了を確認できないため、ロックを残して停止します。")
-        show("  AI プロセスが終了したことを確認してから、runner を再実行してください。")
+        who = "AI プロセス" if call is None else "実行していたプロセス（feature のテスト）"
+        show(f"  中断されました。{who}の終了を確認できないため、ロックを残して停止します。")
+        show(f"  {who}が終了したことを確認してから、runner を再実行してください。")
         if lock is not None:
             lock.end_ai()
         return {"interrupted": True}
@@ -2308,20 +2391,33 @@ def lock_lost(result: dict) -> bool:
 
 def run_worker(root: Path, config: dict[str, str], ctx: dict[str, str], stage: str,
                mode: str, record: Path, setup: dict,
-               lock: "RunnerLock | None" = None) -> dict:
+               lock: "RunnerLock | None" = None,
+               findings: Path | None = None, log=None, purpose: str = "") -> dict:
     """Worker を別プロセスで起動し、実行前後の差分でガードする。
 
-    Worker は保護対象（Gate記録・制御系ファイル）をどれも変更できない。
+    Worker は保護対象（Gate記録・段階記録・制御系ファイル）をどれも変更できない。
+    ``log`` がある場合は、起動の前に実行ログへ開始を書く（中断されても回数に残る）。
     """
     instruction = build_worker_instruction(
         stage, mode, ctx, setup["worker_allowed"], record if mode == "fix" else None,
-        root, config, setup["worker_class"],
+        root, config, setup["worker_class"], findings,
     )
-    argv = build_argv(config, instruction, setup["worker_model"])
+    entry = None
 
-    show(f"Worker   {stage} mode={mode} class={setup['worker_class']}")
+    if log is not None:
+        entry = log.start("worker", purpose or ("fix_full" if mode == "fix" else "create"),
+                          setup["worker_class"], setup["worker_model"])
+
+    argv = build_argv(config, instruction, setup["worker_model"],
+                      entry["session_id"] if entry else "")
+
+    show(f"Worker   {stage} mode={mode} class={setup['worker_class']}"
+         + (f" 指摘={rel(root, findings)}" if findings is not None else ""))
 
     result = run_tracked(root, argv, lock, stage, record)
+
+    if entry is not None:
+        log.finish_after_ai(entry, result)
 
     if result["interrupted"] or result.get("lock_lost"):
         return result
@@ -2374,7 +2470,9 @@ def run_reviewer(root: Path, config: dict[str, str], ctx: dict[str, str], stage:
                  record: Path, seq: int, causality: dict[str, str], setup: dict,
                  violations: list[str], human_note: str,
                  review_mode: str, expected: dict[str, str] | None = None,
-                 lock: "RunnerLock | None" = None) -> dict:
+                 lock: "RunnerLock | None" = None,
+                 log=None, extra_lines: list[str] | None = None,
+                 log_fields: dict | None = None) -> dict:
     """Reviewer を別プロセスで起動する。成果物は変更しない。
 
     変更してよいのは指定された Gate記録1件（CP3 では 25_review_result.md も）だけ。
@@ -2387,12 +2485,25 @@ def run_reviewer(root: Path, config: dict[str, str], ctx: dict[str, str], stage:
         stage, ctx, record, root, seq, causality, violations, human_note,
         config, setup, review_mode,
         expected["spec_hash"], expected["artifacts_hash"], expected["approval_items_hash"],
+        extra_lines,
     )
-    argv = build_argv(config, instruction, setup["reviewer_model"])
+    entry = None
+
+    if log is not None:
+        entry = log.start("full_reviewer", "full_review",
+                          setup["reviewer_class"], setup["reviewer_model"], **(log_fields or {}))
+
+    argv = build_argv(config, instruction, setup["reviewer_model"],
+                      entry["session_id"] if entry else "")
 
     show(f"Reviewer {stage} class={setup['reviewer_class']}")
 
     result = run_tracked(root, argv, lock, stage, record)
+
+    if entry is not None:
+        # 指定した Gate記録は Reviewer が書くもの。それ以外の保護対象が変わっていれば書かない
+        result["log_entry"] = entry if log.finish_after_ai(
+            entry, result, own=[rel(root, record)]) else None
 
     if result["interrupted"] or result.get("lock_lost"):
         return result
@@ -2418,10 +2529,17 @@ def run_reviewer(root: Path, config: dict[str, str], ctx: dict[str, str], stage:
 
 def validate_new_record(root: Path, config: dict[str, str], ctx: dict[str, str],
                         stage: str, record: Path, seq: int,
-                        expected: dict[str, str]) -> tuple[list[str], str]:
-    """新しい Gate記録の検証（70_feature_loop.md「新しい Gate記録の検証」V1〜V10）。
+                        expected: dict[str, str],
+                        review_flow: str = "",
+                        carry: dict | None = None) -> tuple[list[str], str]:
+    """新しい Gate記録の検証（70_feature_loop.md「新しい Gate記録の検証」V1〜V11）。
 
     対象は runner が指定した記録1件だけ。旧形式を名乗っても検証は省略しない。
+    ``review_flow`` は多段階レビューの stage でだけ渡す（V11）。空なら V11 は行わない。
+    ``carry`` は、多段階レビューで事前レビューから本格レビューへ申し送った指摘（V11）。
+    {"count": 件数, "ids": 今回の申し送りの ID, "known": この試行で申し送った ID すべて,
+     "kept": 前の回に Gate記録へ書いた ID（今回の申し送りにないもの）, "adopted": 前の回の採用先}。
+    None なら照合しない。今回の申し送り、または前の回の記載がある場合は、本文の採否の記録も確認する。
     戻り値: (問題の一覧, blocked_reason)
     """
     # V0: 通常のファイルであること。シンボリックリンクを正式な Gate記録として受け入れない（F-04）
@@ -2510,12 +2628,44 @@ def validate_new_record(root: Path, config: dict[str, str], ctx: dict[str, str],
             if front.get("approval_items_hash", "") != want:
                 problems.append("V10: approval_items_hash が runner の値と一致しません（欠落または不一致）")
 
+    # V11: 多段階レビューの経路（runner が渡した値と照合する。例外操作を記録から消させない）
+    if review_flow and front.get("review_flow", "") != review_flow:
+        problems.append(
+            f"V11: review_flow が runner の値と一致しません: {front.get('review_flow', '')!r}"
+            f"（期待: {review_flow}）"
+        )
+
+    if carry is not None:
+        want = str(carry["count"])
+
+        if front.get("pre_findings", "") != want:
+            problems.append(
+                f"V11: pre_findings が runner の値と一致しません: {front.get('pre_findings', '')!r}"
+                f"（期待: {want}。事前レビューからの申し送りを記録から消さない）"
+            )
+
+        # 申し送った指摘の1件ずつに、Reviewer 自身の採否と根拠があること。採用した指摘が、
+        # 正式な FINDING として残り、未解決のまま PASS になっていないこと（形式だけ。意味は判定しない）。
+        # 今回の申し送りが 0 件でも、同じ試行の前の回に書いた記載と採用が消えていないこと
+        kept = carry.get("kept", [])
+
+        if carry["count"] or kept:
+            problems.extend(
+                f"V11: {problem}" for problem in
+                tiers_module().carry_problems(text, carry["ids"], carry["known"], verdict,
+                                              kept, carry.get("adopted"))
+            )
+
     return guard + problems, "guard_violation" if guard else "state_error"
 
 def describe_selection(setup: dict) -> str:
     """モデル選択の要約1行。"""
     if setup["model_selection"] == "manual":
         return "モデル選択: manual（--model-class による指定）"
+
+    if setup["model_selection"] == "config":
+        return ("モデル選択: config（Reviewer は review_full_class による指定。"
+                f"Worker は auto、feature_difficulty={setup['feature_difficulty']}）")
 
     return f"モデル選択: auto（feature_difficulty={setup['feature_difficulty']}）"
 
@@ -2524,7 +2674,7 @@ def describe_side(setup: dict, side: str) -> str:
     """Worker / Reviewer 1つ分の選択結果。"""
     parts = []
 
-    if setup["model_selection"] == "auto":
+    if setup["model_selection"] == "auto" or (setup["model_selection"] == "config" and side == "worker"):
         parts.append(f"base={setup[f'{side}_base']}")
 
     parts.append(f"class={setup[f'{side}_class'] or '(なし)'}")
@@ -2535,9 +2685,19 @@ def describe_side(setup: dict, side: str) -> str:
 
 def show_dry_run(root: Path, config: dict[str, str], ctx: dict[str, str], stage: str,
                  kind: str, mode: str, setup: dict, record: Path,
-                 causality: dict[str, str], human_note: str) -> None:
+                 causality: dict[str, str], human_note: str,
+                 tiers: list[str] | None = None) -> None:
     show(f"--- dry-run: stage={stage} kind={kind} mode={mode}")
     show(describe_selection(setup))
+
+    if tiers:
+        rt = tiers_module()
+        show(f"多段階レビュー: {' → '.join(tiers)}")
+        if "pre" in tiers:
+            cls = rt.pre_class(config, stage)
+            show(f"  事前レビュー: class={cls}  model={actual_model(config, cls) or '(未設定)'}"
+                 f"  使用prompt: {rt.PRE_PROMPT}")
+        show(f"  前段の修正の上限: max_pre_rounds={rt.max_pre_rounds(config)}")
 
     if kind in ("run", "fix", "retry", "rework"):
         instruction = build_worker_instruction(
@@ -2582,6 +2742,18 @@ def execute(root: Path, config: dict[str, str], ctx: dict[str, str],
     stage = action.stage
     setup = stage_setup(root, config, ctx, stage, model_class)
 
+    # 多段階レビュー（未設定なら空。以降の処理は従来方式と同じ）
+    tiers = stage_tiers(config, stage)
+
+    if config.get(f"review_full_class_{stage.lower()}", ""):
+        if not tiers:
+            raise SystemExit(
+                f"review_full_class_{stage.lower()} は、review_tiers_{stage.lower()} で"
+                "多段階レビュー（mech または pre）を設定した stage でだけ使えます。"
+            )
+        tiers_module().apply_full_class(config, stage, setup, model_class)
+        setup["reviewer_model"] = actual_model(config, setup["reviewer_class"])
+
     with_worker = action.kind in ("run", "fix", "retry", "rework")
     mode = "fix" if action.kind == "fix" else "create"
 
@@ -2617,8 +2789,14 @@ def execute(root: Path, config: dict[str, str], ctx: dict[str, str],
 
     if dry_run:
         show_dry_run(root, config, ctx, stage, action.kind, mode, setup,
-                     record, causality, human_note)
+                     record, causality, human_note, tiers)
         return None
+
+    # 実行ログ。多段階レビューの stage では必ず書く（上限の判定に使う）
+    log = None
+
+    if tiers or run_log_on(config):
+        log = tiers_module().make_run_log(root, config, ctx, lock, stage, seq)
 
     def stop(reason: str, detail: str, previous: Path | None, violations: list[str],
              result: dict) -> None:
@@ -2649,7 +2827,7 @@ def execute(root: Path, config: dict[str, str], ctx: dict[str, str],
                 show(f"  - {line}")
 
     if with_worker:
-        result = run_worker(root, config, ctx, stage, mode, record, setup, lock)
+        result = run_worker(root, config, ctx, stage, mode, record, setup, lock, log=log)
 
         if result["interrupted"] or lock_lost(result):
             return None
@@ -2671,12 +2849,59 @@ def execute(root: Path, config: dict[str, str], ctx: dict[str, str],
         if lock is not None:
             lock.accept()
 
+    # --- 多段階レビューの前段（機械チェック → 事前レビュー）
+    # 通過できなければ、本格レビュー（Reviewer）を起動しない。
+    review_flow = ""
+    carry = None
+    extra_lines = None
+    log_fields = None
+
+    if tiers:
+        rt = tiers_module()
+        passed = rt.run_pre_tiers(rt.Env(
+            root=root, config=config, ctx=ctx, stage=stage, action=action, setup=setup,
+            lock=lock, log=log, record=record, seq=seq, tiers=tiers,
+            with_worker=with_worker, stop=stop,
+        ))
+
+        if passed is None:
+            return None
+
+        targets = rt.target_files(root, config, ctx, stage)
+        review_flow = passed["flow"]
+        extra_lines = [
+            f"review_flow: {review_flow}",
+            *rt.mech_instruction_lines(passed["report"]),
+            rt.review_delta_line(root, ctx, stage, targets),
+        ]
+        log_fields = {"targets": targets, "review_flow": review_flow}
+
+        # 事前レビューの未解決の指摘を、未検証の申し送りとして Reviewer へ渡す。
+        # 渡すのは指摘だけ。事前レビューの合否や、問題なしとした観点は渡さない。
+        carry = passed["carry"]
+
+        # 同じ試行の前の回に、Gate記録へ書かれた採否（修正ループでは、同じ Gate記録を更新する）。
+        # 今回の申し送りになくても、記載と採用を消させない。読むのは、前の回に受理した記録だけ
+        prior = rt.prior_decisions(
+            record.read_text(encoding="utf-8") if record.is_file() and not is_link(record) else "",
+            carry["known"],
+        )
+        carry["kept"] = [name for name in carry["known"] if name not in carry["ids"] and name in prior]
+        carry["adopted"] = {name: refs for name, refs in prior.items() if refs}
+        extra_lines += [
+            f"pre_findings: {carry['count']}",
+            f"pre_findings_record: {carry['record']}",
+            f"pre_findings_kept: {', '.join(carry['kept'])}",
+        ]
+        log_fields["pre_findings"] = carry["count"]
+
     review_mode = "manual" if action.kind == "review_only" else "auto"
     expected = expected_hashes(root, config, ctx, stage, setup)
 
     result = run_reviewer(
         root, config, ctx, stage, record, seq, causality, setup,
         [], human_note, review_mode, expected, lock,
+        log=log, extra_lines=extra_lines, log_fields=log_fields,
     )
 
     if result["interrupted"] or lock_lost(result):
@@ -2701,7 +2926,9 @@ def execute(root: Path, config: dict[str, str], ctx: dict[str, str],
              action.record, [], result)
         return None
 
-    problems, reason = validate_new_record(root, config, ctx, stage, record, seq, expected)
+    problems, reason = validate_new_record(
+        root, config, ctx, stage, record, seq, expected, review_flow, carry,
+    )
 
     if problems:
         stop(reason,
@@ -2712,6 +2939,9 @@ def execute(root: Path, config: dict[str, str], ctx: dict[str, str],
 
     if lock is not None:
         lock.accept()
+
+    if log is not None and result.get("log_entry"):
+        log.finish(result["log_entry"], outcome=read_front_matter(record).get("verdict", ""))
 
     show(summarize(root, record))
     return record
@@ -2738,6 +2968,37 @@ def halt(root: Path, ctx: dict[str, str], stage: str, reason: str, detail: str,
                                  lock=lock)
     show(f"BLOCKED記録を作成しました: {rel(root, record)}")
     return 1
+
+def persisted_rounds(root: Path, config: dict[str, str], ctx: dict[str, str],
+                     action: Action) -> int:
+    """修正対象の Gate記録（同じ連番）に対して、これまでに開始した本格レビューの回数。
+
+    多段階レビューの stage だけが対象。それ以外は 0（従来どおり、メモリ上の回数だけで判定する）。
+    """
+    if action.record is None or not stage_tiers(config, action.stage):
+        return 0
+
+    try:
+        seq = int(read_front_matter(action.record).get("run_seq", "") or 0)
+    except ValueError:
+        return 0
+
+    return tiers_module().full_review_count(root, ctx, action.stage, seq)
+
+
+def tier_stop_note(action: Action) -> list[str]:
+    """多段階レビューの機械チェックで停止している場合の補足（再開は従来の操作のまま）。"""
+    front = read_front_matter(action.record) if action.record else {}
+
+    if not front.get("stopped_tier"):
+        return []
+
+    return [
+        f"（多段階レビューの{'機械チェック' if front['stopped_tier'] == 'mech' else '前段'}で停止しました。"
+        "本格レビューは起動していません。内容は Gate記録を確認してください）",
+        "人間が成果物を直した場合は、--review-current <stage> でも再開できます。",
+    ]
+
 
 def resolve_retry_action(root: Path, config: dict[str, str], feature_dir: str) -> Action:
     """BLOCKED からの明示的な再試行を組み立てる。
@@ -3105,9 +3366,12 @@ def run_session(root: Path, config: dict[str, str], ctx: dict[str, str],
                 show(summarize(root, action.record))
             show()
             show("BLOCKED は自動では再開しません。")
+
             show("原因を解消したうえで、--retry-blocked を明示して再試行してください。")
             show(f"  python tools/feature_runner.py --feature "
                  f"{ctx['app']}/{ctx['feature']} --retry-blocked")
+            for line in tier_stop_note(action):
+                show(line)
             return 1
 
         if action.kind == "error":
@@ -3120,7 +3384,9 @@ def run_session(root: Path, config: dict[str, str], ctx: dict[str, str],
 
         if action.kind == "fix":
             fix_rounds += 1
-            if fix_rounds >= max_rounds:
+            # 多段階レビューの stage では、実行ログに残した本格レビューの開始回数でも判定する。
+            # プロセスを再起動しても（--once の繰り返しでも）、上限が元に戻らない。
+            if fix_rounds >= max_rounds or persisted_rounds(root, config, ctx, action) >= max_rounds:
                 return halt(
                     root, ctx, action.stage, "non_convergence",
                     f"収束ループが上限に達しました（max_rounds={max_rounds}）。",

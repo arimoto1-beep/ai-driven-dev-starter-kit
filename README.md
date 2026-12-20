@@ -280,6 +280,7 @@ ai-driven-dev-starter-kit/
 ├─ README.md
 ├─ AGENTS.md                            ← AIが最初に読む入口
 ├─ CLAUDE.md                            ← Claude Code向け補助入口
+├─ KNOWN_ISSUES.md                      ← スターターキット本体の既知の問題（バグ一覧）
 ├─ docs/
 │  ├─ README.md                         ← ドキュメント全体の案内
 │  ├─ overview.md                       ← ドキュメント構成の説明
@@ -291,6 +292,7 @@ ai-driven-dev-starter-kit/
 │  │     └─ 70_feature_loop.md          ← オートモードの正本
 │  ├─ concept/                          ← AI駆動開発の考え方
 │  ├─ context/                          ← 補助コンテキスト、作業メモ
+│  ├─ kit_issues/                       ← スターターキット本体のバグ票
 │  ├─ common/                           ← 共通化提案
 │  ├─ templates/                        ← 文書のひな形
 │  ├─ tutorials/                        ← 体験用チュートリアル
@@ -348,6 +350,8 @@ tests/<command_or_app_name>/
 | ドキュメント全体 | [docs/README.md](docs/README.md) |
 | 補助コンテキスト | [docs/context/README.md](docs/context/README.md) |
 | 品質情報 | [quality/README.md](quality/README.md) |
+| スターターキット本体の既知の問題（バグ一覧） | [KNOWN_ISSUES.md](KNOWN_ISSUES.md) |
+| 既知の問題の個別のバグ票、分岐した環境での修正のしかた | [docs/kit_issues/README.md](docs/kit_issues/README.md) |
 
 個別taskの手順、参照資料、変更範囲は、使用する [`prompts/*.md`](prompts/README.md) を確認してください。
 

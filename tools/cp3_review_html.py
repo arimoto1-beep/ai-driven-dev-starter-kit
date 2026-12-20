@@ -527,7 +527,29 @@ def test_functions(path: str, text: str, vp_pattern: str, req_pattern: str) -> l
 # ---------------------------------------------------------------- テストの実測
 
 
-def run_tests(root: Path, test_files: list[str]) -> dict:
+def run_and_report_pid(argv: list[str], root: Path, env: dict, timeout: int,
+                       on_start) -> subprocess.CompletedProcess:
+    """subprocess.run と同じ条件で実行し、起動した直後に pid を ``on_start`` へ渡す。
+
+    時間切れ・中断などで待てなくなった場合は、起動したプロセスを残さない（subprocess.run と同じ）。
+    """
+    with subprocess.Popen(argv, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          env=env) as process:
+        try:
+            on_start(process.pid)
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise
+        except BaseException:
+            process.kill()
+            raise
+
+    return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+
+
+def run_tests(root: Path, test_files: list[str], on_start=None) -> dict:
     """対象 feature のテストを実行し、テストケース単位の結果を返す。
 
     リポジトリへ何も書かないよう、pytest のキャッシュと .pyc の生成を止める。
@@ -536,6 +558,9 @@ def run_tests(root: Path, test_files: list[str]) -> dict:
     なっていることがあり、`tmp_path` を使うテストが PermissionError で落ちるためである。
 
     ここでは成功・失敗を判断しない。成功として扱ってよいかは run_problem で判定する。
+
+    ``on_start`` を渡すと、pytest を起動した直後に、その pid を渡して呼ぶ
+    （runner が、強制終了された後の生存確認に使う）。
     """
     result = {"command": "", "returncode": None, "cases": [], "error": "", "versions": ""}
 
@@ -559,12 +584,14 @@ def run_tests(root: Path, test_files: list[str]) -> dict:
         basetemp = Path(tmp) / "basetemp"
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
 
+        argv = [sys.executable, "-m", "pytest", *test_files, "-q",
+                "-p", "no:cacheprovider", f"--basetemp={basetemp}", f"--junitxml={report}"]
+
         try:
-            done = subprocess.run(
-                [sys.executable, "-m", "pytest", *test_files, "-q",
-                 "-p", "no:cacheprovider", f"--basetemp={basetemp}", f"--junitxml={report}"],
-                cwd=root, capture_output=True, env=env, timeout=600,
-            )
+            if on_start is None:
+                done = subprocess.run(argv, cwd=root, capture_output=True, env=env, timeout=600)
+            else:
+                done = run_and_report_pid(argv, root, env, 600, on_start)
         except (OSError, subprocess.TimeoutExpired) as error:
             result["error"] = f"テストを実行できませんでした: {error}"
             return result

@@ -27,6 +27,7 @@
 - feature 単体レビュー結果: [`25_review_result_template.md`](25_review_result_template.md)
 - コマンド／アプリ全体レビュー結果: [`12_command_review_result_template.md`](12_command_review_result_template.md)
 - Gate記録（オートモード）: [`gate_record_template.md`](gate_record_template.md)
+- 事前レビューの下書き（オートモードの多段階レビュー）: [`review_tier_draft_template.md`](review_tier_draft_template.md)
 
 ## バグ対応
 

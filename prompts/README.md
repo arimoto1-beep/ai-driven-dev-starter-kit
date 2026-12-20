@@ -15,6 +15,7 @@
 |---|---|
 | [`run_stage.md`](run_stage.md) | **Worker**。stage の成果物を作成し、FINDING を修正する |
 | [`review_stage.md`](review_stage.md) | **Reviewer**。stage をレビューし、収束を判定し、Gate記録を作成する |
+| [`prereview_stage.md`](prereview_stage.md) | **事前レビュー**（多段階レビューを設定した場合だけ）。本格レビューの前に明らかな不備を見つけ、下書きを作成する。Gate は判定しない |
 
 下記の個別 prompt は、**マニュアルモード**として従来どおり利用できます。オートモードの Worker は、これらの個別 prompt へ委譲します。
 

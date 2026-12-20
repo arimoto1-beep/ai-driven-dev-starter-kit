@@ -11,6 +11,7 @@
 | [`rejected_verbose_option.md`](rejected_verbose_option.md) | `--verbose` オプションを追加しないとした経緯 |
 | [`ai_work_logs/`](ai_work_logs/README.md) | 旧方式のAI作業ログ |
 | [`work_notes/`](work_notes/README.md) | 作業の経緯、判断、手戻り、現在地を残す作業メモ |
+| [`kit_development/`](kit_development/backlog.md) | スターターキット本体の、機能改善バックログ（[`backlog.md`](kit_development/backlog.md)）と実験バックログ（[`experiments.md`](kit_development/experiments.md)）。バグは含めない（リポジトリ直下の `KNOWN_ISSUES.md`） |
 
 ## どこから読むか
 

@@ -107,6 +107,7 @@ AIは、次を勝手に追加しません。必要だと感じた場合は、実
 |---|---|
 | Worker（`prompts/run_stage.md`） | **Gate記録を作成・変更しない。読むだけ** |
 | Reviewer（`prompts/review_stage.md`） | runner が指定した Gate記録1件のみ。CP3 では `25_review_result.md` も |
+| 事前レビューAI（`prompts/prereview_stage.md`。多段階レビューを設定した場合だけ） | runner が指定した下書き1件（`gates/tiers/draft/` 配下）のみ。**Gate記録、段階記録、実行ログは作成・変更しない** |
 | 人間 | 人間確認欄への記入とチェック |
 
 - **確定済み（`verdict` が `PASS` / `RETURN` / `BLOCKED`）の Gate記録を、AIが書き換えてはいけません。**
